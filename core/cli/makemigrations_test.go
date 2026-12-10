@@ -209,3 +209,80 @@ func TestMigFTSAlterExistente(t *testing.T) {
 		t.Errorf("ALTER com fts deveria gerar a tabela virtual usando a PKColumn do alter:\n%s", sql)
 	}
 }
+
+func TestMigRelacoesNaoViramColunaEPivoEGerada(t *testing.T) {
+	dir := t.TempDir()
+	src := `package models
+
+type Post struct {
+	ID          int64        ` + "`kyrux:\"pk\"`" + `
+	AutorID     int64        ` + "`kyrux:\"fk:users\"`" + `
+	Autor       *User        ` + "`kyrux:\"rel:autor_id\"`" + `
+	Tags        []Tag        ` + "`kyrux:\"m2m:post_tags\"`" + `
+	Comentarios []Comentario ` + "`kyrux:\"morph:commentable\"`" + `
+}
+
+type Tag struct {
+	ID    int64  ` + "`kyrux:\"pk\"`" + `
+	Posts []Post ` + "`kyrux:\"m2m:post_tags:tag_id:post_id\"`" + `
+}
+`
+	path := filepath.Join(dir, "m.go")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	models, err := migParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTable := map[string]migModel{}
+	for _, m := range models {
+		if _, dup := byTable[m.Table]; !dup { // igual ao makemigrations: vale a primeira
+			byTable[m.Table] = m
+		}
+	}
+	post := byTable["posts"]
+	if len(post.Fields) != 2 {
+		t.Fatalf("posts deveria ter só id e autor_id, tem %+v", post.Fields)
+	}
+	pivot, ok := byTable["post_tags"]
+	if !ok {
+		t.Fatal("pivô post_tags não foi gerada")
+	}
+	sql := migGenerateSQL([]migModel{pivot}, nil, "postgres")
+	for _, want := range []string{"post_id", "tag_id", "REFERENCES posts", "REFERENCES tags", "CREATE UNIQUE INDEX IF NOT EXISTS post_tags_post_id_tag_id_uidx", "DROP TABLE IF EXISTS post_tags"} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("SQL da pivô sem %q:\n%s", want, sql)
+		}
+	}
+}
+
+func TestGeradoresDeComandoESeeder(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	os.Chdir(dir)
+	t.Cleanup(func() { os.Chdir(old) })
+	os.MkdirAll(filepath.Join("apps", "loja"), 0o755)
+	os.WriteFile(filepath.Join("apps", "loja", "routes.go"), []byte("package loja\n"), 0o644)
+
+	path, err := genFile("loja", "relatorio_mensal", "command", commandTpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), `Name:        "loja:relatorio-mensal"`) || !strings.HasPrefix(string(b), "package loja") {
+		t.Fatalf("comando gerado:\n%s", b)
+	}
+	if _, err := genFile("loja", "relatorio_mensal", "command", commandTpl); err == nil {
+		t.Fatal("deveria recusar sobrescrever")
+	}
+	if _, err := genFile("nao_existe", "x", "seed", seederTpl); err == nil {
+		t.Fatal("app inexistente")
+	}
+	if _, err := genFile("loja", "../fora", "seed", seederTpl); err == nil {
+		t.Fatal("nome com caminho deveria ser recusado")
+	}
+	if p, err := genFile("loja", "produtos", "seed", seederTpl); err != nil || filepath.Base(p) != "seed_produtos.go" {
+		t.Fatalf("seeder: %v %v", p, err)
+	}
+}

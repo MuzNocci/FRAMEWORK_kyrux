@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block "title" %}{{ AppName }} | Páginas de erro{% endblock "title" %}
+
+{% block "content" %}
+  <h1>Páginas de erro</h1>
+  <p class="subtitle">Pré-visualização de <code>templates/errors/error.html</code>. Em produção, essas páginas substituem as do framework; em development, os erros reais continuam mostrando a página de debug.</p>
+  <div class="error-list">
+    {{ range .codes }}<a href="{{ $.base }}{{ . }}/">{{ . }}</a>{{ end }}
+  </div>
+  <div class="actions">
+    <a href="/" class="btn btn-ghost">&#8962; Início</a>
+  </div>
+{% endblock "content" %}

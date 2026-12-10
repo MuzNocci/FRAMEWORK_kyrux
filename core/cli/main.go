@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"kyrux/core/console"
 	"kyrux/core/database"
 	dbmigrate "kyrux/core/database/migrate"
 	"kyrux/core/environment"
@@ -71,15 +72,50 @@ func Run(args []string) {
 			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
 			os.Exit(1)
 		}
+	case "rotatekeys":
+		dry := len(args) > 1 && args[1] == "--dry-run"
+		if err := runRotateKeys(dry); err != nil {
+			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+			os.Exit(1)
+		}
 	case "benchmark":
 		if err := runBenchmark(); err != nil {
 			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
 			os.Exit(1)
 		}
-	default:
-		fmt.Fprintf(os.Stderr, "comando desconhecido: %s\n\n", command)
+	case "makecommand", "makeseeder", "seed":
+		var err error
+		switch command {
+		case "makecommand":
+			err = runMakeCommand(args[1:])
+		case "makeseeder":
+			err = runMakeSeeder(args[1:])
+		case "seed":
+			err = runSeed(args[1:])
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+			os.Exit(1)
+		}
+	case "schedule:list", "schedule:run", "schedule:work",
+		"queue:failed", "queue:retry", "queue:forget", "queue:flush":
+		if err := runOps(command, args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+			os.Exit(1)
+		}
+	case "help", "-h", "--help":
 		printUsage()
-		os.Exit(1)
+	default:
+		handled, err := console.Run(command, args[1:])
+		if !handled {
+			fmt.Fprintf(os.Stderr, "comando desconhecido: %s\n\n", command)
+			printUsage()
+			os.Exit(1)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -94,7 +130,19 @@ func printUsage() {
 	fmt.Println("  removemigration <num> [all]   remove migration do disco (ou disco+banco com 'all')")
 	fmt.Println("  createsuperuser               cria um superusuário (is_admin + is_staff)")
 	fmt.Println("  createuser                    cria um usuário comum")
+	fmt.Println("  rotatekeys [--dry-run]        recifra colunas kyrux:\"encrypt\" com a chave atual de FIELD_ENCRYPTION_KEYS")
+	fmt.Println("  seed [nome...]                roda os seeders (todos ou os nomeados)")
+	fmt.Println("  makeseeder <app> <nome>       cria um seeder no app")
+	fmt.Println("  makecommand <app> <nome>      cria um comando de terminal no app")
+	fmt.Println("  schedule:list                 lista as tarefas agendadas e a próxima execução")
+	fmt.Println("  schedule:run <nome>           roda uma tarefa agendada agora")
+	fmt.Println("  schedule:work                 roda só o agendador (sem servidor HTTP)")
+	fmt.Println("  queue:failed                  lista as tarefas da fila que falharam (fila redis)")
+	fmt.Println("  queue:retry <id|all>          reenfileira tarefas falhas")
+	fmt.Println("  queue:forget <id>             apaga uma tarefa falha")
+	fmt.Println("  queue:flush                   apaga todas as tarefas falhas")
 	fmt.Println("  benchmark                     roda todos os testes de performance e salva o resultado em benchmark/")
+	printCustomCommands()
 }
 
 // ── migrate ───────────────────────────────────────────────────────────────────

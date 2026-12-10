@@ -8,7 +8,29 @@ import (
 	"sync"
 )
 
-var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
+// level é o nível do gzip do HTML dinâmico. BestSpeed (1) comprime quase
+// tanto quanto o padrão (6) em HTML, com uma fração do custo de CPU por
+// requisição — os estáticos, comprimidos uma vez só, usam o nível máximo
+// (ver render.MultiStaticHandler).
+var level = gzip.BestSpeed
+
+var gzipPool = sync.Pool{New: func() any {
+	w, _ := gzip.NewWriterLevel(nil, level)
+	return w
+}}
+
+// SetLevel troca o nível do gzip (gzip.BestSpeed a gzip.BestCompression).
+// Chame no boot, antes de servir requisições.
+func SetLevel(l int) {
+	if l < gzip.HuffmanOnly || l > gzip.BestCompression {
+		return
+	}
+	level = l
+	gzipPool = sync.Pool{New: func() any {
+		w, _ := gzip.NewWriterLevel(nil, level)
+		return w
+	}}
+}
 
 // incompressiblePrefixes: conteúdos já comprimidos — gzip só desperdiça CPU
 // e pode até aumentar o payload.

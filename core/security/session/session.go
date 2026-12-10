@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"kyrux/core/security/crypton"
+	"log"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,13 @@ import (
 const (
 	DefaultMaxTotal  = 10_000
 	DefaultMaxPerKey = 20
+	// DefaultAnonShare é a fração de DefaultMaxTotal que sessões anônimas
+	// (sem usuário) podem ocupar. O resto fica reservado para sessões de
+	// login, então um flood de visitantes anônimos (ex: pedidos de imagem de
+	// captcha) nunca impede ninguém de entrar.
+	DefaultAnonShare = 0.5
+	// maxGCInterval é o intervalo máximo da limpeza de sessões expiradas.
+	maxGCInterval = time.Minute
 )
 
 var (
@@ -24,10 +32,12 @@ type Session struct {
 	ID      string
 	UserKey string
 	// Values não é seguro para acesso concorrente direto — duas requisições
-	// paralelas da mesma sessão causam data race. Prefira Get/Set/Delete.
+	// paralelas da mesma sessão causam data race. Prefira Get/Set/Delete,
+	// que também gravam no backend (Redis) quando ele não é a memória.
 	Values  map[string]any
 	Expires time.Time
 	mu      sync.RWMutex
+	store   *Store
 }
 
 // Get lê um valor da sessão com lock — seguro para requisições paralelas.
@@ -39,10 +49,13 @@ func (s *Session) Get(key string) (any, bool) {
 }
 
 // Set grava um valor na sessão com lock — seguro para requisições paralelas.
+// Com backend Redis, o valor precisa ser codificável em gob (tipos básicos já
+// são; structs próprios precisam de session.RegisterType).
 func (s *Session) Set(key string, value any) {
 	s.mu.Lock()
 	s.Values[key] = value
 	s.mu.Unlock()
+	s.persist()
 }
 
 // Delete remove um valor da sessão com lock.
@@ -50,23 +63,51 @@ func (s *Session) Delete(key string) {
 	s.mu.Lock()
 	delete(s.Values, key)
 	s.mu.Unlock()
+	s.persist()
+}
+
+func (s *Session) persist() {
+	if s.store == nil || s.store.backend == nil {
+		return
+	}
+	if err := s.store.backend.save(s); err != nil {
+		log.Printf("session: falha ao gravar sessão: %v", err)
+	}
+}
+
+// backend guarda sessões fora do processo (Redis). nil = memória.
+type backend interface {
+	save(s *Session) error
+	load(id string) (*Session, bool, error)
+	delete(id string) error
+	// addToKey liga a sessão à chave do usuário e devolve os ids que
+	// excedem maxPerKey (mais antigos primeiro), para remoção.
+	addToKey(key, id string, expires time.Time, maxPerKey int) ([]string, error)
+	removeFromKey(key, id string) error
 }
 
 type Store struct {
 	mu        sync.RWMutex
 	sessions  map[string]*Session
 	byKey     map[string][]string
+	anon      int // sessões sem UserKey no mapa
 	ttl       time.Duration
 	maxTotal  int
+	maxAnon   int
 	maxPerKey int
+	backend   backend
 }
 
+// NewStore cria um store de sessões em memória (local ao processo: um
+// restart desloga todos e cada réplica tem as suas). Para várias réplicas,
+// use NewRedisStore (SESSION_DRIVER=redis).
 func NewStore(ttl time.Duration) *Store {
 	s := &Store{
 		sessions:  make(map[string]*Session),
 		byKey:     make(map[string][]string),
 		ttl:       ttl,
 		maxTotal:  DefaultMaxTotal,
+		maxAnon:   int(DefaultMaxTotal * DefaultAnonShare),
 		maxPerKey: DefaultMaxPerKey,
 	}
 	go s.gc()
@@ -74,58 +115,119 @@ func NewStore(ttl time.Duration) *Store {
 }
 
 // SetLimits permite ajustar os limites após a criação (ex: via config).
+// O teto de sessões anônimas acompanha maxTotal (DefaultAnonShare).
 func (s *Store) SetLimits(maxTotal, maxPerKey int) {
 	s.mu.Lock()
 	s.maxTotal = maxTotal
+	s.maxAnon = int(float64(maxTotal) * DefaultAnonShare)
 	s.maxPerKey = maxPerKey
 	s.mu.Unlock()
 }
 
-// New cria uma sessão sem vínculo a um usuário específico.
+// SetAnonLimit ajusta o teto de sessões anônimas (sem usuário).
+func (s *Store) SetAnonLimit(n int) {
+	s.mu.Lock()
+	s.maxAnon = n
+	s.mu.Unlock()
+}
+
+// TTL devolve a validade das sessões.
+func (s *Store) TTL() time.Duration { return s.ttl }
+
+// New cria uma sessão sem vínculo a um usuário específico (anônima). Conta
+// no teto de sessões anônimas, separado do das sessões de login.
 func (s *Store) New() (*Session, error) {
 	return s.newSession("")
 }
 
-// NewForKey cria uma sessão vinculada a uma chave opaca (IP, user ID, etc.)
-// e aplica o limite por chave configurado.
+// NewForKey cria uma sessão vinculada a uma chave opaca (user ID, etc.).
+// Ao passar do limite por chave, a sessão mais antiga daquela chave é
+// encerrada — um usuário com sessões demais nunca fica impedido de entrar.
 func (s *Store) NewForKey(userKey string) (*Session, error) {
 	return s.newSession(userKey)
 }
 
-func (s *Store) newSession(userKey string) (*Session, error) {
+func newID() (string, error) {
 	b, err := crypton.RandomBytes(32)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func (s *Store) newSession(userKey string) (*Session, error) {
+	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
-	id := hex.EncodeToString(b)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if len(s.sessions) >= s.maxTotal {
-		return nil, ErrStoreFull
-	}
-	if userKey != "" {
-		s.pruneKeyExpired(userKey)
-		if len(s.byKey[userKey]) >= s.maxPerKey {
-			return nil, ErrKeyLimitFull
-		}
-	}
-
 	sess := &Session{
 		ID:      id,
 		UserKey: userKey,
 		Values:  make(map[string]any),
 		Expires: time.Now().Add(s.ttl),
+		store:   s,
 	}
+
+	if s.backend != nil {
+		if err := s.backend.save(sess); err != nil {
+			return nil, err
+		}
+		if userKey != "" {
+			excess, err := s.backend.addToKey(userKey, id, sess.Expires, s.maxPerKey)
+			if err != nil {
+				return nil, err
+			}
+			for _, old := range excess {
+				_ = s.backend.delete(old)
+			}
+		}
+		return sess, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.sessions) >= s.maxTotal || (userKey == "" && s.anon >= s.maxAnon) {
+		// Sessões expiradas ainda no mapa não podem ocupar vaga: poda antes
+		// de recusar.
+		s.pruneExpiredLocked()
+	}
+	if userKey == "" && s.anon >= s.maxAnon {
+		return nil, ErrStoreFull
+	}
+	if len(s.sessions) >= s.maxTotal {
+		return nil, ErrStoreFull
+	}
+	if userKey != "" {
+		s.pruneKeyExpired(userKey)
+		for len(s.byKey[userKey]) >= s.maxPerKey && len(s.byKey[userKey]) > 0 {
+			oldest := s.byKey[userKey][0]
+			s.deleteLocked(oldest)
+		}
+	}
+
 	s.sessions[id] = sess
 	if userKey != "" {
 		s.byKey[userKey] = append(s.byKey[userKey], id)
+	} else {
+		s.anon++
 	}
 	return sess, nil
 }
 
 func (s *Store) Get(id string) (*Session, bool) {
+	if s.backend != nil {
+		sess, ok, err := s.backend.load(id)
+		if err != nil {
+			log.Printf("session: falha ao ler sessão: %v", err)
+			return nil, false
+		}
+		if !ok || time.Now().After(sess.Expires) {
+			return nil, false
+		}
+		sess.store = s
+		return sess, true
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sess, ok := s.sessions[id]
@@ -136,14 +238,39 @@ func (s *Store) Get(id string) (*Session, bool) {
 }
 
 func (s *Store) Delete(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if sess, ok := s.sessions[id]; ok {
-		if sess.UserKey != "" {
-			s.removeFromKey(sess.UserKey, id)
+	if s.backend != nil {
+		if sess, ok, _ := s.backend.load(id); ok && sess.UserKey != "" {
+			_ = s.backend.removeFromKey(sess.UserKey, id)
 		}
-		delete(s.sessions, id)
+		if err := s.backend.delete(id); err != nil {
+			log.Printf("session: falha ao apagar sessão: %v", err)
+		}
+		return
 	}
+	s.mu.Lock()
+	s.deleteLocked(id)
+	s.mu.Unlock()
+}
+
+// Count devolve quantas sessões há no store em memória (total e anônimas).
+// Com backend Redis, devolve zeros (o Redis expira as chaves sozinho).
+func (s *Store) Count() (total, anon int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.sessions), s.anon
+}
+
+func (s *Store) deleteLocked(id string) {
+	sess, ok := s.sessions[id]
+	if !ok {
+		return
+	}
+	if sess.UserKey != "" {
+		s.removeFromKey(sess.UserKey, id)
+	} else {
+		s.anon--
+	}
+	delete(s.sessions, id)
 }
 
 // pruneKeyExpired remove IDs expirados do slice de uma chave (deve ser chamado com lock).
@@ -154,6 +281,8 @@ func (s *Store) pruneKeyExpired(key string) {
 	for _, id := range ids {
 		if sess, ok := s.sessions[id]; ok && !now.After(sess.Expires) {
 			alive = append(alive, id)
+		} else if ok {
+			delete(s.sessions, id)
 		}
 	}
 	if len(alive) == 0 {
@@ -176,20 +305,26 @@ func (s *Store) removeFromKey(key, id string) {
 	}
 }
 
+// pruneExpiredLocked remove todas as sessões expiradas (com lock).
+func (s *Store) pruneExpiredLocked() {
+	now := time.Now()
+	for id, sess := range s.sessions {
+		if now.After(sess.Expires) {
+			s.deleteLocked(id)
+		}
+	}
+}
+
 func (s *Store) gc() {
-	ticker := time.NewTicker(s.ttl)
+	interval := min(s.ttl, maxGCInterval)
+	if interval <= 0 {
+		interval = maxGCInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
 		s.mu.Lock()
-		now := time.Now()
-		for id, sess := range s.sessions {
-			if now.After(sess.Expires) {
-				if sess.UserKey != "" {
-					s.removeFromKey(sess.UserKey, id)
-				}
-				delete(s.sessions, id)
-			}
-		}
+		s.pruneExpiredLocked()
 		s.mu.Unlock()
 	}
 }

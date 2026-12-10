@@ -80,12 +80,14 @@ func TestWhereInExpandeSlice(t *testing.T) {
 	ids := []int64{10, 20, 30}
 	q := newTestQuery("postgres").WhereIn("id", ids)
 	sqlStr, args := q.buildSelect(0)
-	want := "SELECT * FROM produto_testes WHERE (id IN ($1, $2, $3))"
+	// 3 valores arredondam para 4 (o último se repete): poucas variantes de
+	// SQL no cache de statements, mesmo resultado no IN.
+	want := "SELECT * FROM produto_testes WHERE (id IN ($1, $2, $3, $4))"
 	if sqlStr != want {
 		t.Errorf("sql:\n got: %s\nwant: %s", sqlStr, want)
 	}
-	if len(args) != 3 || args[0] != int64(10) || args[2] != int64(30) {
-		t.Errorf("args: esperava [10 20 30], recebeu %v", args)
+	if len(args) != 4 || args[0] != int64(10) || args[2] != int64(30) || args[3] != int64(30) {
+		t.Errorf("args: esperava [10 20 30 30], recebeu %v", args)
 	}
 }
 

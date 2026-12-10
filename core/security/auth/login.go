@@ -7,9 +7,11 @@ import (
 	"kyrux/core/orm"
 	"kyrux/core/security/crypton"
 	"kyrux/core/security/session"
+	"log"
 	"net"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -202,12 +204,27 @@ func Login(db *database.DB, store *session.Store, w http.ResponseWriter, r *http
 	}
 	throttle.reset(throttleKey)
 
+	// Rotação de pepper/parâmetros do Argon2: com a senha conferida, refaz o
+	// hash no formato atual. Falha aqui não impede o login.
+	if crypton.NeedsRehash(user.Password) {
+		if h, err := crypton.HashPassword(password); err == nil {
+			if err := orm.FromDB[User](db).Where("id = ?", user.ID).Update(map[string]any{
+				"password": crypton.Hashed(h),
+			}); err != nil {
+				log.Printf("auth: falha ao atualizar o hash da senha do usuário %d: %v", user.ID, err)
+			}
+		}
+	}
+
 	// Apagar sessão anônima existente antes de criar a autenticada (session fixation).
 	if old, ok := session.FromRequest(r, store); ok {
 		store.Delete(old.ID)
 	}
 
-	sess, err := store.New()
+	// Sessão ligada ao usuário: conta no limite por usuário (a mais antiga
+	// cai quando ele passa do limite) e fica fora do teto de sessões
+	// anônimas — um flood anônimo não bloqueia o login.
+	sess, err := store.NewForKey("user:" + strconv.FormatInt(user.ID, 10))
 	if err != nil {
 		return nil, err
 	}

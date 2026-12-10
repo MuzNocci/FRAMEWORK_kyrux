@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // jsonEnc agrupa buffer + encoder reutilizáveis por request.
@@ -31,7 +32,8 @@ type Context struct {
 	Request *http.Request
 	Params  map[string]string
 	data    map[string]any
-	query   url.Values // cache lazy do query string parseado
+	query   url.Values  // cache lazy do query string parseado
+	in      *inputState // cache lazy do corpo (formulário/JSON) — ver input.go
 }
 
 // Copy devolve uma cópia do Context segura para uso em goroutines que vivem
@@ -161,4 +163,29 @@ func (c *Context) QueryInt(key string, fallback int) int {
 // Exemplo: /busca?tag=go&tag=web → ctx.QueryAll("tag") → ["go", "web"]
 func (c *Context) QueryAll(key string) []string {
 	return c.queryVals()[key]
+}
+
+// SetWriteDeadline estende (ou encurta) o prazo de escrita desta resposta,
+// acima do SERVER_WRITE_TIMEOUT global — para exportações longas, downloads
+// grandes ou streaming numa rota específica:
+//
+//	ctx.SetWriteDeadline(10 * time.Minute)
+//
+// d <= 0 remove o prazo.
+func (c *Context) SetWriteDeadline(d time.Duration) error {
+	var t time.Time
+	if d > 0 {
+		t = time.Now().Add(d)
+	}
+	return http.NewResponseController(c.Writer).SetWriteDeadline(t)
+}
+
+// SetReadDeadline faz o mesmo para a leitura do corpo (uploads grandes em
+// conexões lentas), acima do SERVER_READ_TIMEOUT global.
+func (c *Context) SetReadDeadline(d time.Duration) error {
+	var t time.Time
+	if d > 0 {
+		t = time.Now().Add(d)
+	}
+	return http.NewResponseController(c.Writer).SetReadDeadline(t)
 }

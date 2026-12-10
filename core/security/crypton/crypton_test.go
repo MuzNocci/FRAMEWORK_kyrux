@@ -62,3 +62,83 @@ func TestCheckPasswordRecusaParametrosAbusivos(t *testing.T) {
 		t.Fatal("hash com parâmetros fora do teto não pode ser aceito")
 	}
 }
+
+func TestRotacaoDeChaveDeCampo(t *testing.T) {
+	SetEncryptionKey("chave-antiga-de-teste-1234567890")
+	antigo, _ := Encrypt("dado")
+	if !strings.HasPrefix(antigo, "$enc$1$") {
+		t.Fatalf("formato novo deveria levar o id da chave: %q", antigo)
+	}
+	if err := SetEncryptionKeys("2:chave-nova-de-teste-0987654321,1:chave-antiga-de-teste-1234567890"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetEncryptionKey("")
+	if got, err := Decrypt(antigo); err != nil || got != "dado" {
+		t.Fatalf("dado da chave antiga deveria continuar legível: %q %v", got, err)
+	}
+	if !NeedsReencrypt(antigo) {
+		t.Fatal("dado da chave antiga deveria precisar de recifragem")
+	}
+	novo, err := Reencrypt(antigo)
+	if err != nil || !strings.HasPrefix(novo, "$enc$2$") || NeedsReencrypt(novo) {
+		t.Fatalf("reencrypt: %q %v", novo, err)
+	}
+	if got, _ := Decrypt(novo); got != "dado" {
+		t.Fatalf("round-trip após rotação: %q", got)
+	}
+}
+
+func TestFormatoLegadoSemIdUsaChave1(t *testing.T) {
+	SetEncryptionKey("chave-legada-de-teste-1234567890")
+	defer SetEncryptionKey("")
+	novo, _ := Encrypt("x")
+	legado := "$enc$" + strings.TrimPrefix(novo, "$enc$1$") // como era gravado antes
+	if got, err := Decrypt(legado); err != nil || got != "x" {
+		t.Fatalf("formato antigo (sem id) deveria decifrar com a chave 1: %q %v", got, err)
+	}
+	if !NeedsReencrypt(legado) {
+		t.Fatal("formato antigo deveria precisar de recifragem")
+	}
+}
+
+func TestRotacaoDePepper(t *testing.T) {
+	SetPepper("pepper-antigo")
+	h, _ := HashPassword("senha")
+	if !strings.Contains(h, ",kid=1$") {
+		t.Fatalf("hash deveria levar o id do pepper: %q", h)
+	}
+	if err := SetPeppers("2:pepper-novo,1:pepper-antigo"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetPepper("")
+	if !CheckPassword("senha", h) {
+		t.Fatal("hash do pepper antigo deveria continuar válido")
+	}
+	if !NeedsRehash(h) {
+		t.Fatal("hash do pepper antigo deveria pedir rehash")
+	}
+	h2, _ := HashPassword("senha")
+	if NeedsRehash(h2) || !CheckPassword("senha", h2) || !strings.Contains(h2, ",kid=2$") {
+		t.Fatalf("hash novo: %q", h2)
+	}
+	// Pepper retirado da configuração: o hash dele não verifica mais.
+	SetPeppers("2:pepper-novo")
+	if CheckPassword("senha", h) {
+		t.Fatal("hash de pepper removido não pode verificar")
+	}
+}
+
+func TestDeriveKeySeparaFinalidades(t *testing.T) {
+	if DeriveKey("s", "auth-token") == DeriveKey("s", "csrf") || DeriveKey("s", "x") == "s" {
+		t.Fatal("chaves derivadas devem diferir por finalidade e do segredo original")
+	}
+}
+
+func TestIsHash(t *testing.T) {
+	SetPepper("p")
+	defer SetPepper("")
+	h, _ := HashPassword("x")
+	if !IsHash(h) || IsHash("$argon2id$qualquer") || IsHash("texto") {
+		t.Fatal("IsHash deveria aceitar só hash bem formado")
+	}
+}

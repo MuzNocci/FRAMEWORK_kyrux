@@ -33,8 +33,12 @@ func buildScanPlan(cols []string, meta *ModelMeta) scanPlan {
 // scanOne escaneia a linha atual de rows em um novo T seguindo o plano.
 func scanOne[T any](rows *sql.Rows, plan scanPlan, dests []any, discard *any) (T, error) {
 	var zero T
-	v := reflect.ValueOf(&zero).Elem()
+	err := scanInto(rows, plan, reflect.ValueOf(&zero).Elem(), dests, discard)
+	return zero, err
+}
 
+// scanInto escaneia a linha atual de rows no struct v (endereçável).
+func scanInto(rows *sql.Rows, plan scanPlan, v reflect.Value, dests []any, discard *any) error {
 	for i := range plan.cols {
 		if gi := plan.fieldIdx[i]; gi >= 0 {
 			fv := v.Field(gi)
@@ -48,7 +52,7 @@ func scanOne[T any](rows *sql.Rows, plan scanPlan, dests []any, discard *any) (T
 	}
 
 	if err := rows.Scan(dests...); err != nil {
-		return zero, fmt.Errorf("orm: scan: %w", err)
+		return fmt.Errorf("orm: scan: %w", err)
 	}
 
 	// Decifra campos marcados com kyrux:"encrypt". Fail-closed: chave errada
@@ -56,16 +60,80 @@ func scanOne[T any](rows *sql.Rows, plan scanPlan, dests []any, discard *any) (T
 	// ciphertext bruto no campo, o que passaria despercebido para o
 	// chamador como se fosse o valor real.
 	for _, i := range plan.encCols {
-		fv := v.Field(plan.fieldIdx[i])
-		if fv.Kind() == reflect.String && fv.CanSet() {
-			dec, err := crypton.Decrypt(fv.String())
-			if err != nil {
-				return zero, fmt.Errorf("orm: decrypt coluna %s: %w", plan.cols[i], err)
-			}
-			fv.SetString(dec)
+		if err := decryptField(v.Field(plan.fieldIdx[i])); err != nil {
+			return fmt.Errorf("orm: decrypt coluna %s: %w", plan.cols[i], err)
 		}
 	}
-	return zero, nil
+	return nil
+}
+
+// decryptField decifra no lugar um campo string, *string, []byte ou
+// sql.NullString (os tipos aceitos por kyrux:"encrypt").
+func decryptField(fv reflect.Value) error {
+	if !fv.CanSet() {
+		return nil
+	}
+	switch {
+	case fv.Kind() == reflect.String:
+		dec, err := crypton.Decrypt(fv.String())
+		if err != nil {
+			return err
+		}
+		fv.SetString(dec)
+	case fv.Kind() == reflect.Ptr && fv.Type().Elem().Kind() == reflect.String:
+		if fv.IsNil() {
+			return nil
+		}
+		dec, err := crypton.Decrypt(fv.Elem().String())
+		if err != nil {
+			return err
+		}
+		fv.Elem().SetString(dec)
+	case fv.Kind() == reflect.Slice && fv.Type().Elem().Kind() == reflect.Uint8:
+		if fv.IsNil() {
+			return nil
+		}
+		dec, err := crypton.Decrypt(string(fv.Bytes()))
+		if err != nil {
+			return err
+		}
+		fv.SetBytes([]byte(dec))
+	case fv.Type() == nullStringType:
+		ns := fv.Interface().(sql.NullString)
+		if !ns.Valid {
+			return nil
+		}
+		dec, err := crypton.Decrypt(ns.String)
+		if err != nil {
+			return err
+		}
+		fv.Set(reflect.ValueOf(sql.NullString{String: dec, Valid: true}))
+	}
+	return nil
+}
+
+// scanRowsReflect é scanRows para um tipo conhecido só em runtime (usado
+// pelo carregamento de relações): devolve um reflect.Value []elem.
+func scanRowsReflect(rows *sql.Rows, meta *ModelMeta, elem reflect.Type) (reflect.Value, error) {
+	out := reflect.MakeSlice(reflect.SliceOf(elem), 0, 8)
+	cols, err := rows.Columns()
+	if err != nil {
+		return out, fmt.Errorf("orm: columns: %w", err)
+	}
+	plan := buildScanPlan(cols, meta)
+	dests := make([]any, len(cols))
+	var discard any
+	for rows.Next() {
+		item := reflect.New(elem).Elem()
+		if err := scanInto(rows, plan, item, dests, &discard); err != nil {
+			return out, err
+		}
+		out = reflect.Append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("orm: rows: %w", err)
+	}
+	return out, nil
 }
 
 // scanRows converte sql.Rows em []T mapeando colunas para campos do struct via ModelMeta.

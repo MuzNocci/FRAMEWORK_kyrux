@@ -47,6 +47,7 @@ func FromDB[T any](db *database.DB) *Query[T] {
 		driver: db.Driver,
 		schema: db.Schema,
 		meta:   metaOf[T](),
+		err:    checkSchema(db.Schema),
 	}
 }
 
@@ -59,9 +60,11 @@ func FromDB[T any](db *database.DB) *Query[T] {
 //	})
 func FromTx[T any](tx *database.Tx) *Query[T] {
 	return &Query[T]{
+		ctx:    tx.Ctx,
 		exec:   tx,
 		driver: tx.Driver,
 		schema: tx.Schema,
 		meta:   metaOf[T](),
+		err:    checkSchema(tx.Schema),
 	}
 }

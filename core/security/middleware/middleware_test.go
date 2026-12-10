@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"kyrux/core/router"
 	"net/http"
 	"net/http/httptest"
@@ -169,5 +170,42 @@ func TestCSPOverrideNaoAfetaOutrasRotas(t *testing.T) {
 	}
 	if got := recPlain.Header().Get("Content-Security-Policy"); got != DefaultCSP {
 		t.Fatalf("rota sem override: CSP = %q, esperava o default %q — override vazou pra outra rota", got, DefaultCSP)
+	}
+}
+
+func TestRateLimitAgrupaIPv6Por64(t *testing.T) {
+	if rateKey("2001:db8:1:2:aaaa::1") != rateKey("2001:db8:1:2:bbbb::9") {
+		t.Fatal("endereços do mesmo /64 deveriam contar juntos")
+	}
+	if rateKey("2001:db8:1:2::1") == rateKey("2001:db8:1:3::1") {
+		t.Fatal("/64 diferentes não deveriam se misturar")
+	}
+	if rateKey("10.0.0.1") != "10.0.0.1" || rateKey("::ffff:10.0.0.1") != "10.0.0.1" {
+		t.Fatal("IPv4 deveria ficar como está")
+	}
+}
+
+func TestRateLimitMapaComTeto(t *testing.T) {
+	old := MaxRateLimitEntries
+	MaxRateLimitEntries = 3
+	defer func() { MaxRateLimitEntries = old }()
+	h := RateLimit(2, time.Minute)(func(ctx *router.Context) { ctx.Writer.WriteHeader(200) })
+	codes := []int{}
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", i)
+		rec := httptest.NewRecorder()
+		h(&router.Context{Writer: rec, Request: req})
+		codes = append(codes, rec.Code)
+	}
+	// 3 IPs com balde próprio; os 7 seguintes dividem o balde comum (2 passam).
+	ok := 0
+	for _, c := range codes {
+		if c == 200 {
+			ok++
+		}
+	}
+	if ok != 5 {
+		t.Fatalf("esperava 5 liberadas (3 próprias + 2 do balde comum), veio %d: %v", ok, codes)
 	}
 }

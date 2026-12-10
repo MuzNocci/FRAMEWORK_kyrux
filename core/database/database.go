@@ -4,8 +4,10 @@ import (
 	"container/list"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"kyrux/core/environment"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -13,8 +15,11 @@ import (
 
 const maxCachedStmts = 512
 
-// stmtCache é um cache LRU de prepared statements. Ao evictar, o statement
-// é fechado — sem isso, statements órfãos acumulam no servidor de banco.
+// stmtCache é um cache LRU de prepared statements com contagem de
+// referências: o statement expulso pelo LRU só é fechado quando a última
+// goroutine que o pegou devolve (release). Sem a contagem, fechar no momento
+// da expulsão derrubava uma query em andamento em outra goroutine com
+// "sql: statement is closed".
 type stmtCache struct {
 	mu    sync.Mutex
 	items map[string]*list.Element
@@ -22,43 +27,70 @@ type stmtCache struct {
 }
 
 type stmtEntry struct {
-	key  string
-	stmt *sql.Stmt
+	key     string
+	stmt    *sql.Stmt
+	refs    int  // goroutines usando o statement agora
+	evicted bool // saiu do cache; fecha quando refs chegar a zero
 }
 
 func newStmtCache() *stmtCache {
 	return &stmtCache{items: make(map[string]*list.Element), order: list.New()}
 }
 
-func (c *stmtCache) get(key string) *sql.Stmt {
+// acquire devolve o statement em cache (com uma referência a mais) ou nil.
+func (c *stmtCache) acquire(key string) (*stmtEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
 		c.order.MoveToFront(el)
-		return el.Value.(*stmtEntry).stmt
+		e := el.Value.(*stmtEntry)
+		e.refs++
+		return e, true
 	}
-	return nil
+	return nil, false
 }
 
-// put insere o statement e retorna os que devem ser fechados pelo caller:
-// o evictado por capacidade e/ou o próprio s, se outro goroutine já tiver
-// cacheado a mesma query (nesse caso `use` é o statement existente).
-func (c *stmtCache) put(key string, s *sql.Stmt) (use *sql.Stmt, toClose []*sql.Stmt) {
+// put guarda s (já com uma referência para o chamador). Se outra goroutine
+// cacheou a mesma query antes, devolve a entrada existente e s é fechado.
+func (c *stmtCache) put(key string, s *sql.Stmt) *stmtEntry {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
 		c.order.MoveToFront(el)
-		return el.Value.(*stmtEntry).stmt, []*sql.Stmt{s}
+		e := el.Value.(*stmtEntry)
+		e.refs++
+		c.mu.Unlock()
+		_ = s.Close()
+		return e
 	}
-	c.items[key] = c.order.PushFront(&stmtEntry{key: key, stmt: s})
+	e := &stmtEntry{key: key, stmt: s, refs: 1}
+	c.items[key] = c.order.PushFront(e)
+	var toClose *sql.Stmt
 	if c.order.Len() > maxCachedStmts {
 		oldest := c.order.Back()
 		c.order.Remove(oldest)
-		e := oldest.Value.(*stmtEntry)
-		delete(c.items, e.key)
-		toClose = append(toClose, e.stmt)
+		old := oldest.Value.(*stmtEntry)
+		delete(c.items, old.key)
+		old.evicted = true
+		if old.refs == 0 {
+			toClose = old.stmt
+		}
 	}
-	return s, toClose
+	c.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+	return e
+}
+
+// release devolve a referência; fecha o statement expulso sem usuários.
+func (c *stmtCache) release(e *stmtEntry) {
+	c.mu.Lock()
+	e.refs--
+	closeNow := e.evicted && e.refs == 0
+	c.mu.Unlock()
+	if closeNow {
+		_ = e.stmt.Close()
+	}
 }
 
 func (c *stmtCache) closeAll() {
@@ -78,15 +110,42 @@ type DB struct {
 	*sql.DB
 	Driver string
 	Schema string
-	stmts  *stmtCache
+	// Read é a réplica de leitura (DB_READ_DSN), ou nil. O ORM manda as
+	// leituras fora de transação para ela; escritas e transações vão sempre
+	// para o primário.
+	Read  *DB
+	stmts *stmtCache
 }
+
+// reSchema aceita só identificadores simples: o schema entra no SQL como
+// nome (não dá para usar placeholder), então nada além de letras, dígitos e
+// "_" pode chegar lá.
+var reSchema = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+
+// ValidSchema reporta se name pode ser usado como schema — use para validar
+// um tenant vindo de subdomínio ou header antes de WithSchema.
+func ValidSchema(name string) bool { return reSchema.MatchString(name) }
+
+// ErrInvalidSchema é devolvido pelo ORM quando DB.Schema não é um
+// identificador válido (ver ValidSchema).
+var ErrInvalidSchema = errors.New("database: nome de schema inválido")
 
 // WithSchema retorna uma cópia de DB com o schema definido — útil para multi-tenant.
 // O cache de statements é compartilhado: pertence à conexão, não ao schema.
+// O nome é validado (ver ValidSchema): um nome inválido causa panic, porque
+// ele entraria no SQL sem placeholder. Se o schema vier da requisição,
+// valide antes com ValidSchema e responda 404/400 ao visitante.
 //
 //	db := fw.DB.Use().WithSchema("tenant_abc")
 func (db *DB) WithSchema(schema string) *DB {
-	return &DB{DB: db.DB, Driver: db.Driver, Schema: schema, stmts: db.stmts}
+	if schema != "" && !ValidSchema(schema) {
+		panic(fmt.Sprintf("database: WithSchema: nome de schema inválido: %q", schema))
+	}
+	cp := &DB{DB: db.DB, Driver: db.Driver, Schema: schema, stmts: db.stmts}
+	if db.Read != nil {
+		cp.Read = &DB{DB: db.Read.DB, Driver: db.Read.Driver, Schema: schema, stmts: db.Read.stmts}
+	}
+	return cp
 }
 
 // Tx embrulha *sql.Tx com o driver e o schema da conexão de origem,
@@ -96,6 +155,10 @@ type Tx struct {
 	*sql.Tx
 	Driver string
 	Schema string
+	// Ctx é o context da transação (TransactionContext); o ORM o usa como
+	// padrão nas queries feitas com FromTx/CreateTx.
+	Ctx context.Context
+	db  *DB
 }
 
 // Transaction executa fn dentro de uma transação: commit se fn devolver nil,
@@ -106,7 +169,14 @@ type Tx struct {
 //	    return orm.FromTx[Saldo](tx).Where("id = ?", 1).Update(map[string]any{"valor": novo})
 //	})
 func (db *DB) Transaction(fn func(tx *Tx) error) error {
-	sqlTx, err := db.Begin()
+	return db.TransactionContext(context.Background(), fn)
+}
+
+// TransactionContext é Transaction com context: cancelar ctx (ex: o cliente
+// fechou a conexão) desfaz a transação, e as queries do ORM dentro dela
+// herdam ctx.
+func (db *DB) TransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
+	sqlTx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -116,12 +186,28 @@ func (db *DB) Transaction(fn func(tx *Tx) error) error {
 			panic(r)
 		}
 	}()
-	if err := fn(&Tx{Tx: sqlTx, Driver: db.Driver, Schema: db.Schema}); err != nil {
+	if err := fn(&Tx{Tx: sqlTx, Driver: db.Driver, Schema: db.Schema, Ctx: ctx, db: db}); err != nil {
 		sqlTx.Rollback()
 		return err
 	}
 	return sqlTx.Commit()
 }
+
+// StmtCached devolve o statement em cache da conexão de origem ligado a esta
+// transação (tx.Stmt), mais a função que libera a referência no cache —
+// chame-a depois de terminar de usar o statement (inclusive de ler as linhas).
+func (tx *Tx) StmtCached(ctx context.Context, query string) (*sql.Stmt, func(), error) {
+	if tx.db == nil || tx.db.stmts == nil {
+		return nil, nil, errNoCache
+	}
+	s, release, err := tx.db.AcquireStmt(ctx, query)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tx.Tx.StmtContext(ctx, s), release, nil
+}
+
+var errNoCache = errors.New("database: sem cache de statements")
 
 // Manager gerencia múltiplas conexões SQL nomeadas.
 type Manager struct {
@@ -259,25 +345,39 @@ func open(driver, dsn string) (*DB, error) {
 	return &DB{DB: db, Driver: driver, stmts: newStmtCache()}, nil
 }
 
-// PrepareCached prepara (se necessário) e retorna um *sql.Stmt do cache LRU.
-// A chave do cache é a query completa (após rewrite). Ao atingir o limite,
-// o statement menos usado é evictado e fechado.
-func (db *DB) PrepareCached(query string) (*sql.Stmt, error) {
+// AcquireStmt prepara (se necessário) e devolve um *sql.Stmt do cache LRU,
+// junto com a função que devolve a referência — chame release depois de
+// terminar de usar o statement, inclusive de ler as linhas. Um statement
+// expulso do cache só é fechado quando ninguém mais o usa.
+func (db *DB) AcquireStmt(ctx context.Context, query string) (*sql.Stmt, func(), error) {
 	if db.stmts == nil {
-		return db.DB.Prepare(query)
+		s, err := db.DB.PrepareContext(ctx, query)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s, func() { _ = s.Close() }, nil
 	}
-	if s := db.stmts.get(query); s != nil {
-		return s, nil
+	if e, ok := db.stmts.acquire(query); ok {
+		return e.stmt, func() { db.stmts.release(e) }, nil
 	}
-	s, err := db.DB.Prepare(query)
+	s, err := db.DB.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, nil, err
+	}
+	e := db.stmts.put(query, s)
+	return e.stmt, func() { db.stmts.release(e) }, nil
+}
+
+// PrepareCached é mantido por compatibilidade: devolve o statement em cache
+// sem segurar referência. Prefira AcquireStmt, que protege contra o
+// fechamento do statement por expulsão do LRU enquanto ele está em uso.
+func (db *DB) PrepareCached(query string) (*sql.Stmt, error) {
+	s, release, err := db.AcquireStmt(context.Background(), query)
 	if err != nil {
 		return nil, err
 	}
-	use, toClose := db.stmts.put(query, s)
-	for _, old := range toClose {
-		_ = old.Close()
-	}
-	return use, nil
+	release()
+	return s, nil
 }
 
 // Close fecha statements em cache e a conexão subjacente.
@@ -287,6 +387,9 @@ func (db *DB) Close() error {
 	}
 	if db.stmts != nil {
 		db.stmts.closeAll()
+	}
+	if db.Read != nil && db.Read.DB != db.DB {
+		_ = db.Read.Close()
 	}
 	return db.DB.Close()
 }

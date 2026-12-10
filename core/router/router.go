@@ -58,7 +58,16 @@ func (r *Router) Routes() []kyerrors.RouteEntry {
 	return entries
 }
 
+// Use acrescenta um middleware global. A cadeia de cada rota é montada no
+// registro (Handle), então Use precisa vir antes de qualquer rota: um Use
+// depois não valeria para as rotas já registradas — sem aviso, um
+// middleware de segurança ficaria desligado nelas. Por isso, Use depois de
+// registrar rotas causa panic no boot. Para middleware de um grupo de
+// rotas, envolva os handlers (ex: secmiddleware.RequireLogin(...)(view)).
 func (r *Router) Use(m MiddlewareFunc) {
+	if len(r.registered) > 0 {
+		panic("router: Use chamado depois de rotas registradas — o middleware não valeria para elas; chame Use antes de registrar rotas")
+	}
 	r.middlewares = append(r.middlewares, m)
 }
 
@@ -86,6 +95,7 @@ func (r *Router) Handle(pattern string, h HandlerFunc) {
 		ctx.Request = req
 		ctx.data = nil
 		ctx.query = nil
+		ctx.in = nil
 		if len(paramNames) > 0 {
 			params := paramsPool.Get().(map[string]string)
 			clear(params)
@@ -188,6 +198,10 @@ func (cw *codeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	return h.Hijack()
 }
+
+// Unwrap expõe o ResponseWriter original — http.ResponseController precisa
+// dele para ajustar prazos por rota (Context.SetWriteDeadline).
+func (cw *codeWriter) Unwrap() http.ResponseWriter { return cw.ResponseWriter }
 
 func (cw *codeWriter) Flush() {
 	if f, ok := cw.ResponseWriter.(http.Flusher); ok {

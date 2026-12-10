@@ -41,28 +41,34 @@ ContextProcessors e injeção automática de WebSocket.
 ### Templates
 Herança via `{% extends %}`, blocos com `{% block %}`, inclusão com `{% include %}`.
 Funções globais: `{{ AppName }}`, `{{ Version }}`, `{{ Env }}`, `{{ Addr }}`, `{{ GoVersion }}`, `{{ url "nome" }}`, `{{ csrf_token }}`, `{{ statics "app" "path/arquivo.css" }}`.
+`statics` gera a URL com `?v=<hash do conteúdo>` (cache busting); os estáticos saem com gzip (`.gz` pré-comprimido ou cache em memória).
 
 ### Middleware
-Recovery (panic), MaxBodySize, AllowedHosts, CORS, SecureHeaders (production, CSP configurável via `CSP_POLICY` no `.env` ou por rota com `CSPOverride`), RequireLogin (SSR), RequireAuth (JWT), RateLimit (por IP), LocalhostOnly, compressão gzip.
+Recovery (panic), MaxBodySize, AllowedHosts, CORS, SecureHeaders (production, CSP configurável via `CSP_POLICY` no `.env` ou por rota com `CSPOverride`), RequireLogin (SSR), RequireAuth (JWT), RateLimit (por IP, IPv6 agrupado por /64, memória limitada), LocalhostOnly, compressão gzip.
+Timeouts do servidor configuráveis (`SERVER_*_TIMEOUT`) e prazo por rota (`ctx.SetWriteDeadline`).
 
 ### Security / CSRF
-CSRF automático em POST/PUT/PATCH/DELETE via cookie + field hidden ou header `X-CSRF-Token`.
+CSRF automático em POST/PUT/PATCH/DELETE via cookie + field hidden ou header `X-CSRF-Token`,
+mais checagem de origem (`Sec-Fetch-Site`/`Origin`, `http.CrossOriginProtection`).
 
 ### Security / Session
-Sessões em memória com TTL, GC automático, cookie `HttpOnly + SameSite=Strict`.
+Sessões em memória ou Redis (`SESSION_DRIVER=redis` — sobrevivem a deploy e valem entre réplicas), TTL, cookie `HttpOnly + SameSite=Strict`. Sessões anônimas têm cota própria e não expulsam as de usuários logados.
 
 ### Security / Auth
-Model `auth.User` com hash Argon2id+pepper, Login/Logout por sessão, JWT para APIs.
+Model `auth.User` com hash Argon2id+pepper, Login/Logout por sessão, tokens assinados para APIs (revogação em memória ou Redis; trocar a senha invalida os tokens do usuário).
 Campo de login escolhido no `.env`: `AUTH_LOGIN_FIELD=username` (padrão) ou `email`; sem a variável, vale a tag `kyrux:"login"` do model.
 `Email *string` — opcional quando não é o campo de login; permite `NULL` sem violar índice `UNIQUE`.
 
 ### Security / Crypton
 Argon2id para senhas, AES-256-GCM para campos sensíveis, HMAC-SHA256 para assinaturas.
+Rotação de pepper e de chave de cifra por id (`PASSWORD_PEPPERS`, `FIELD_ENCRYPTION_KEYS`, comando `rotatekeys`);
+chaves derivadas por finalidade a partir do `SECRET_KEY`.
 
 ### Security / Captcha
 Desafio visual próprio (`core/security/captcha`) — código numérico distorcido
 renderizado como PNG (fonte bitmap 5x7 própria, sem `golang.org/x/image` nem
-nenhuma dependência de terceiros), validado via sessão (`captcha.Store`).
+nenhuma dependência de terceiros), validado por cookie assinado de uso único (`captcha.Store`) —
+sem criar sessão, então flood de imagens não afeta o login.
 Zero conta em serviço externo (Google reCAPTCHA, hCaptcha), zero chave de API.
 
 ### ORM
@@ -72,9 +78,14 @@ Exists/Count/Sum/Avg/Min/Max, First/Last, GetOrCreate/UpdateOrCreate, CreateAll 
 Each (streaming), hash/encrypt automático, autonow, paginação (com e sem COUNT),
 transações (`FromTx`/`CreateTx`), multi-tenant por schema. Busca full-text nativa
 (`Search`, campo `kyrux:"fts"`) em Postgres/MySQL/SQLite — sem fallback fake em LIKE.
+`context.Context` em tudo (`Ctx`, `*Context`, `DB_QUERY_TIMEOUT`), relações com `With`
+(tag `rel:`), `Upsert`, `Save` com lock otimista (`kyrux:"version"`), `Increment`/`Decrement`,
+`Pluck`, `Chunk`, réplica de leitura (`DB_READ_DSN`). Dialetos: Postgres, MySQL, SQLite,
+SQL Server e Oracle.
 
 ### Database
 Wrapper de `database/sql` com pool configurado, multi-conexão nomeada, transações e schema por conexão.
+Log de queries lentas (`DB_SLOW_QUERY_MS`); em development, o Debug Dashboard mostra queries recentes, as mais lentas e alertas de N+1.
 
 ### Migrations
 Arquivos `.sql` numerados em `database/migrations/` com seções `up` e `-- down`.
@@ -87,13 +98,52 @@ Chave/valor com TTL — memória (GC automático, teto de entradas) ou Redis
 (`CACHE_DRIVER=redis`, compartilhado entre réplicas; valores serializados em JSON).
 
 ### EventBus
-Pub/sub assíncrono em goroutines separadas (fire-and-forget, com recover).
+Pub/sub assíncrono num pool fixo de workers com fila (`EVENTS_WORKERS`/`EVENTS_QUEUE`; fila cheia → backpressure), fire-and-forget, com recover.
 
 ### Queue
 Fila de tarefas em background: pool de workers, retry com backoff e drenagem
 no shutdown. Diferente do EventBus, cada tarefa é processada por UM worker.
 Memória (por processo) ou Redis (`QUEUE_DRIVER=redis`, lista compartilhada
-entre réplicas via LPUSH/BRPOP).
+entre réplicas via LPUSH/BRPOP). Encadeamento (`fw.Queue.Chain`) e registro de
+tarefas falhas com `Retry`/`RetryAll`/`Forget` e os comandos `queue:*`.
+
+### Validação, formulários e upload
+`core/validation`: regras no estilo `required|email|min:3`, incluindo CPF/CNPJ
+e `unique`/`exists` no banco. No `Context`, `Form`/`Input`/`Bind`/`Validate`
+e `File`/`SaveFile` para upload.
+
+### Permissões
+`core/security/authz`: gates (`authz.Define`) e policies por model
+(`authz.RegisterPolicy`), middleware `authz.Can("acao")`. Nega por padrão.
+
+### Agendador
+`fw.Schedule`: tarefas por cron ou atalhos (`DailyAt`, `Every`…), com
+`WithoutOverlapping`, `OnOneServer` (Redis) e `Timeout`.
+
+### Comandos, seeders e factories
+Comandos do projeto com `console.Register` (`makecommand`), seeders
+(`makeseeder`, `seed`) e factories com Faker pt-BR (`core/factory`).
+
+### Storage
+`fw.Storage`: disco local (preso à pasta via `os.Root`) e S3 com a mesma API
+(`Put`, `Get`, `Exists`, `Delete`, `List`, `URL`).
+
+### i18n
+`core/i18n`: traduções em `locales/*.json`, plural, idioma por `?lang=`,
+cookie ou `Accept-Language`, funções `t`/`tc`/`locale` nos templates.
+
+### Log
+`fw.Log` (slog): canais stdout, stderr, single, daily (com retenção) e stack;
+nível e formato (text/json) pelo `.env`.
+
+### Cliente HTTP
+`core/httpclient`: URL base, timeout, token, retries com backoff (só em
+métodos idempotentes), JSON, clientes nomeados no `.env` e `Fake` para testes.
+
+### Testes
+`core/kyruxtest`: cliente em memória com cookies e CSRF automáticos,
+asserções (`AssertOK`, `AssertSee`, `AssertJSON`…), `LoginAs`, SQLite
+descartável e `Boot` com `.env` de teste.
 
 ### Mail
 Serviço de e-mail de primeira classe (`fw.Mail`), igual `fw.DB`/`fw.Cache`/`fw.Queue`
@@ -163,6 +213,7 @@ seção 28 do `USE.md`.
 WebSocket invisível — atualiza DOM sem JS manual via `fw.Realtime.Replace/Append/Prepend/Remove`
 (broadcast global) e variantes `*For` com escopo de sessão para conteúdo por usuário.
 Ping/pong automático e reconexão com backoff no cliente.
+Com `REALTIME_DRIVER=redis`, as atualizações passam por pub/sub e chegam aos clientes de todas as réplicas.
 
 ### Admin
 Painel de administração opt-in por model (`admin.Register[T]`) — um site só
@@ -181,7 +232,8 @@ conta já existente.
 Páginas de erro customizáveis. Debug page com stack trace em desenvolvimento.
 
 ### CLI
-Scaffolding, migrations e gerenciamento de usuários via `go run main.go <comando>`.
+Scaffolding, migrations, gerenciamento de usuários, seeders, agendador, fila e
+comandos do próprio projeto via `go run main.go <comando>`.
 
 
 ## COMANDOS CLI
@@ -196,6 +248,12 @@ go run main.go createuser           # cria usuário comum interativamente
 go run main.go removemigration 0003        # remove migration do disco
 go run main.go removemigration 0003 all    # executa down, remove do banco e do disco
 go run main.go benchmark            # roda os testes de performance e salva o resultado em benchmark/
+go run main.go makecommand <app> <nome>    # cria um comando de terminal do projeto
+go run main.go makeseeder <app> <nome>     # cria um seeder
+go run main.go seed [nome...]              # roda os seeders
+go run main.go schedule:list | schedule:run <nome> | schedule:work
+go run main.go queue:failed | queue:retry <id|all> | queue:forget <id> | queue:flush
+go run main.go help                        # lista tudo, inclusive os comandos do projeto
 ```
 
 
@@ -270,6 +328,15 @@ FIELD_ENCRYPTION_KEY=sua-chave-de-criptografia-forte-aqui
 # Content-Security-Policy padrão (opcional) — vazia usa o DefaultCSP embutido
 # CSP_POLICY=default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:
 
+# ── Idioma, log e storage (opcionais) ─────────────────────────────
+APP_LOCALE=pt-BR
+LOG_CHANNEL=stdout           # stdout, stderr, single, daily, stack (LOG_STACK=stdout,daily)
+LOG_LEVEL=info               # debug, info, warn, error
+LOG_FORMAT=text              # text ou json
+STORAGE_DISK=local
+STORAGE_LOCAL_ROOT=medias
+# HTTP_<NOME>_URL / _TIMEOUT / _TOKEN / _RETRIES — clientes HTTP nomeados
+
 # ── Runtime (opcional) ────────────────────────────────────────────
 RUNTIME_GOGC=75              # GC percentage (padrão Go: 100)
 RUNTIME_GOMEMLIMIT=512MiB    # teto de memória do GC (KiB/MiB/GiB ou bytes)
@@ -326,6 +393,10 @@ type Cliente struct {
 | `login` | Marca o campo de login do `auth.User`. Apenas um campo. Imutável após o primeiro migrate. |
 | `autonow` | `CURRENT_TIMESTAMP` automático em todo Update (ex: `updated_at`). Também preenche no INSERT se zerado. |
 | `fk:tabela` | `REFERENCES tabela(id)` + índice na migration. A tabela referenciada deve existir antes. |
+| `softdelete` | Em `DeletedAt *time.Time` (ou `sql.NullTime`): `Delete` marca a data, consultas ignoram as marcadas; `WithTrashed`/`OnlyTrashed`/`Restore`/`ForceDelete`. |
+| `rel:coluna` | Relação pertence-a (`*R`) ou tem-muitos (`[]R`), carregada com `.With("Campo")`. |
+| `m2m:pivo[:local:outro]` | Muitos-para-muitos (`[]R`) via tabela pivô; `orm.Relate(db, &m, "Campo").Attach/Detach/Sync`. |
+| `morph:nome` | Polimórfica (`[]R`): R tem `nome_type` e `nome_id`. |
 | `fts` | Busca full-text nativa via `Query.Search()`. Migration gera índice GIN (Postgres), `FULLTEXT` (MySQL) ou tabela virtual FTS5 + triggers (SQLite). Outros drivers: erro, sem fallback em LIKE. |
 
 

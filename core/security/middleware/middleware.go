@@ -7,6 +7,7 @@ import (
 	"kyrux/core/security/session"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"strconv"
@@ -229,6 +230,12 @@ type rlEntry struct {
 //
 // O estado é por processo (memória). Atrás de proxy reverso, configure o
 // proxy para preservar o IP real ou aplique o limite no próprio proxy.
+//
+// IPv6 é agrupado por /64 (o bloco que um único cliente costuma receber),
+// senão bastaria trocar de endereço dentro do próprio bloco para escapar do
+// limite. O mapa tem teto (MaxRateLimitEntries): lotado, os clientes novos
+// dividem um balde comum, também limitado — a memória não cresce sem fim
+// num ataque com muitos IPs.
 func RateLimit(max int, window time.Duration) router.MiddlewareFunc {
 	var (
 		mu        sync.Mutex
@@ -237,7 +244,7 @@ func RateLimit(max int, window time.Duration) router.MiddlewareFunc {
 	)
 	return func(next router.HandlerFunc) router.HandlerFunc {
 		return func(ctx *router.Context) {
-			ip := realIP(ctx.Request)
+			ip := rateKey(realIP(ctx.Request))
 			now := time.Now()
 
 			mu.Lock()
@@ -251,6 +258,18 @@ func RateLimit(max int, window time.Duration) router.MiddlewareFunc {
 				lastSweep = now
 			}
 			e, ok := entries[ip]
+			if !ok && len(entries) >= MaxRateLimitEntries {
+				for k, old := range entries {
+					if now.After(old.reset) {
+						delete(entries, k)
+					}
+				}
+				lastSweep = now
+				if len(entries) >= MaxRateLimitEntries {
+					ip = overflowKey
+					e, ok = entries[ip]
+				}
+			}
 			if !ok || now.After(e.reset) {
 				e = &rlEntry{reset: now.Add(window)}
 				entries[ip] = e
@@ -268,6 +287,29 @@ func RateLimit(max int, window time.Duration) router.MiddlewareFunc {
 			next(ctx)
 		}
 	}
+}
+
+// MaxRateLimitEntries é o teto de clientes distintos acompanhados por cada
+// RateLimit dentro da janela.
+var MaxRateLimitEntries = 100_000
+
+// overflowKey é o balde comum dos clientes novos quando o mapa lota.
+const overflowKey = "overflow"
+
+// rateKey agrupa IPv6 por /64; IPv4 fica como está.
+func rateKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() || addr.Is4In6() {
+		if err == nil && addr.Is4In6() {
+			return addr.Unmap().String()
+		}
+		return ip
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }
 
 // trustedProxyHeader, quando definido, é o header do qual o IP real do cliente

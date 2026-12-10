@@ -449,3 +449,15 @@ func TestExtractParamNames(t *testing.T) {
 		t.Fatalf("params: %v", captured)
 	}
 }
+
+func TestUseDepoisDeRotaDaPanic(t *testing.T) {
+	r := router.New()
+	r.Use(func(h router.HandlerFunc) router.HandlerFunc { return h })
+	r.Handle("GET /x", func(*router.Context) {})
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Use depois de rota registrada deveria dar panic")
+		}
+	}()
+	r.Use(func(h router.HandlerFunc) router.HandlerFunc { return h })
+}

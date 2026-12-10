@@ -73,6 +73,7 @@ type task struct {
 	payload    any
 	attempt    int
 	enqueuedAt time.Time
+	chain      []Job // próximos do encadeamento (ver Chain)
 }
 
 // wireTask é a representação serializada de task no modo Redis — task tem
@@ -82,6 +83,7 @@ type wireTask struct {
 	Payload    any       `json:"payload"`
 	Attempt    int       `json:"attempt"`
 	EnqueuedAt time.Time `json:"enqueued_at,omitempty"`
+	Chain      []Job     `json:"chain,omitempty"`
 }
 
 // Queue é uma fila de tarefas com workers em background.
@@ -95,6 +97,7 @@ type Queue struct {
 	closed     bool
 	maxRetries int
 	maxAge     time.Duration // 0 desativa o limite de idade
+	failed     FailedStore   // tarefas que esgotaram as tentativas (nil desativa)
 
 	// redis != nil ativa o modo Redis — todos os métodos abaixo checam esse
 	// campo primeiro e desviam para a lista Redis antes de tocar em tasks.
@@ -123,6 +126,7 @@ func New(workers, buffer int) *Queue {
 		tasks:      make(chan task, buffer),
 		maxRetries: DefaultMaxRetries,
 		maxAge:     DefaultMaxAge,
+		failed:     &MemoryFailedStore{},
 	}
 	for i := 0; i < workers; i++ {
 		q.wg.Add(1)
@@ -141,6 +145,16 @@ func NewRedis(addr, password string, workers, maxLen int) (*Queue, error) {
 	if workers <= 0 {
 		workers = DefaultWorkers
 	}
+	return newRedis(addr, password, workers, maxLen)
+}
+
+// NewRedisProducer conecta à mesma fila Redis sem iniciar workers: só
+// enfileira e mexe nas falhas (usado pelos comandos queue:failed/retry).
+func NewRedisProducer(addr, password string, maxLen int) (*Queue, error) {
+	return newRedis(addr, password, 0, maxLen)
+}
+
+func newRedis(addr, password string, workers, maxLen int) (*Queue, error) {
 	if maxLen <= 0 {
 		maxLen = DefaultBufferSize
 	}
@@ -180,6 +194,7 @@ func NewRedis(addr, password string, workers, maxLen int) (*Queue, error) {
 		workerCtx:    workerCtx,
 		workerCancel: cancelWorker,
 		maxLen:       int64(maxLen),
+		failed:       NewRedisFailedStore(rdb),
 	}
 	for i := 0; i < workers; i++ {
 		q.wg.Add(1)
@@ -239,7 +254,7 @@ func (q *Queue) enqueueTask(t task) error {
 		if err == nil && n >= q.maxLen {
 			return ErrQueueFull
 		}
-		data, err := json.Marshal(wireTask{Name: t.name, Payload: t.payload, Attempt: t.attempt, EnqueuedAt: t.enqueuedAt})
+		data, err := json.Marshal(wireTask{Name: t.name, Payload: t.payload, Attempt: t.attempt, EnqueuedAt: t.enqueuedAt, Chain: t.chain})
 		if err != nil {
 			return fmt.Errorf("queue: payload de %q não é serializável em JSON (modo redis): %w", t.name, err)
 		}
@@ -326,18 +341,11 @@ func (q *Queue) redisWorker() {
 			log.Printf("queue: item inválido na lista do redis, descartado: %v\n", err)
 			continue
 		}
-		q.process(task{name: wt.Name, payload: wt.Payload, attempt: wt.Attempt, enqueuedAt: wt.EnqueuedAt})
+		q.process(task{name: wt.Name, payload: wt.Payload, attempt: wt.Attempt, enqueuedAt: wt.EnqueuedAt, chain: wt.Chain})
 	}
 }
 
 func (q *Queue) process(t task) {
-	// Panic num handler não pode derrubar o worker (nem o processo).
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("queue: panic na tarefa %q: %v\n%s", t.name, r, debug.Stack())
-		}
-	}()
-
 	q.mu.RLock()
 	h := q.handlers[t.name]
 	maxRetries := q.maxRetries
@@ -347,32 +355,55 @@ func (q *Queue) process(t task) {
 	// enqueuedAt zerado (item já estava no Redis antes desse campo existir)
 	// não conta como expirado — só tarefas com o carimbo de fato antigo.
 	if maxAge > 0 && !t.enqueuedAt.IsZero() && time.Since(t.enqueuedAt) > maxAge {
-		log.Printf("queue: tarefa %q descartada — na fila há %s (limite %s)",
-			t.name, time.Since(t.enqueuedAt).Round(time.Second), maxAge)
+		err := fmt.Errorf("expirou: na fila há %s (limite %s)", time.Since(t.enqueuedAt).Round(time.Second), maxAge)
+		logf("queue: tarefa %q descartada — %v", t.name, err)
+		q.recordFailure(t, err)
 		return
 	}
 	if h == nil {
-		log.Printf("queue: tarefa %q sem handler — descartada", t.name)
+		logf("queue: tarefa %q sem handler — descartada", t.name)
+		q.recordFailure(t, ErrNoHandler)
 		return
 	}
 
-	err := h(t.payload)
+	err := run(h, t)
 	if err == nil {
+		if len(t.chain) > 0 {
+			next := task{name: t.chain[0].Name, payload: t.chain[0].Payload, chain: t.chain[1:], enqueuedAt: time.Now()}
+			if err := q.enqueueTask(next); err != nil {
+				logf("queue: encadeamento de %q interrompido ao enfileirar %q: %v", t.name, next.name, err)
+				q.recordFailure(next, err)
+			}
+		}
 		return
 	}
 
 	if t.attempt+1 >= maxRetries {
-		log.Printf("queue: tarefa %q descartada após %d tentativas: %v", t.name, t.attempt+1, err)
+		logf("queue: tarefa %q falhou de vez após %d tentativas: %v", t.name, t.attempt+1, err)
+		q.recordFailure(t, err)
 		return
 	}
 
 	// Retry com backoff progressivo (1s, 2s, 3s...) sem bloquear o worker.
 	t.attempt++
 	backoff := time.Duration(t.attempt) * time.Second
-	log.Printf("queue: tarefa %q falhou (tentativa %d/%d), retry em %s: %v",
+	logf("queue: tarefa %q falhou (tentativa %d/%d), retry em %s: %v",
 		t.name, t.attempt, maxRetries, backoff, err)
 	time.AfterFunc(backoff, func() { q.requeue(t) })
 }
+
+// run chama o handler; panic vira erro (com retry), sem derrubar o worker.
+func run(h Handler, t task) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("queue: panic na tarefa %q: %v\n%s", t.name, r, debug.Stack())
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return h(t.payload)
+}
+
+func logf(format string, args ...any) { log.Printf(format, args...) }
 
 // requeue tenta reenfileirar uma tarefa após falha (retry). Usado tanto no
 // modo memória quanto Redis — ver process().
@@ -382,9 +413,11 @@ func (q *Queue) requeue(t task) {
 	q.mu.RUnlock()
 	if closed {
 		log.Printf("queue: tarefa %q perdida — fila encerrada durante retry", t.name)
+		q.recordFailure(t, ErrQueueClosed)
 		return
 	}
 	if err := q.enqueueTask(t); err != nil {
 		log.Printf("queue: tarefa %q perdida — %v", t.name, err)
+		q.recordFailure(t, err)
 	}
 }

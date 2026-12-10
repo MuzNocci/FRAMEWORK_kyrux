@@ -27,10 +27,11 @@ type User struct {
 	LastName  string  `kyrux:"column:last_name,size:150"`
 	Username  string  `kyrux:"column:username,size:150,unique,login"`
 	Email     *string `kyrux:"column:email,size:254,unique"`
-	// hash: mesma proteção fail-closed de qualquer model — se o valor não
-	// tiver o prefixo $argon2id$, o ORM hasheia sozinho no Create/Update.
-	// SetPassword continua funcionando igual (já entrega o hash pronto, que
-	// o ORM reconhece pelo prefixo e não re-hasheia).
+	// hash: mesma proteção fail-closed de qualquer model. No Create, um
+	// valor que já é hash Argon2id válido (o que SetPassword entrega) é
+	// gravado como está; qualquer outro recebe hash. No Update(map), todo
+	// valor string recebe hash — para gravar um hash pronto, passe
+	// crypton.Hashed(hash).
 	Password  string    `kyrux:"column:password,size:128,hash"`
 	Group     string    `kyrux:"column:user_group,size:100"`
 	IsAdmin   bool      `kyrux:"column:is_admin"`

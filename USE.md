@@ -37,6 +37,20 @@ Criado por Müller Nocciolli · [framework.kyrux.com.br/docs](https://framework.
 28. [Core (fundação modular) — experimental](#28-core-fundação-modular--experimental)
 29. [Mail (fw.Mail)](#29-mail-fwmail)
 30. [Captcha (core/security/captcha)](#30-captcha-coresecuritycaptcha)
+31. [Validação](#31-validação)
+32. [Formulários, Bind e Upload](#32-formulários-bind-e-upload)
+33. [Grupos de Rotas](#33-grupos-de-rotas)
+34. [Permissões (Gates e Policies)](#34-permissões-gates-e-policies)
+35. [Agendador de Tarefas](#35-agendador-de-tarefas)
+36. [Comandos de Terminal do Projeto](#36-comandos-de-terminal-do-projeto)
+37. [Seeders e Factories](#37-seeders-e-factories)
+38. [ORM: Soft Delete, Muitos-para-Muitos, Polimórficas e Eventos](#38-orm-soft-delete-muitos-para-muitos-polimórficas-e-eventos)
+39. [Storage](#39-storage)
+40. [Traduções (i18n)](#40-traduções-i18n)
+41. [Log](#41-log)
+42. [Fila: Encadeamento e Tarefas Falhas](#42-fila-encadeamento-e-tarefas-falhas)
+43. [Cliente HTTP](#43-cliente-http)
+44. [Testes (kyruxtest)](#44-testes-kyruxtest)
 
 ---
 
@@ -121,6 +135,13 @@ APP_ENV=development
 SERVER_HOST=0.0.0.0     # bind — veja a nota abaixo antes de abrir no navegador
 SERVER_PORT=8000
 SERVER_WORKERS=4        # omitir para usar todos os CPUs disponíveis
+# Timeouts do http.Server (duração Go ou segundos). Padrões: leitura 15s,
+# escrita 10s em production / sem limite em development, idle 60s.
+# Rotas longas (download, export) estendem o próprio prazo com
+# ctx.SetWriteDeadline — ver seção 6.
+# SERVER_READ_TIMEOUT=15s
+# SERVER_WRITE_TIMEOUT=10s
+# SERVER_IDLE_TIMEOUT=60s
 
 # ── Hosts permitidos ──────────────────────────────────────────────
 # Ignorado em development. Obrigatório em production.
@@ -137,6 +158,14 @@ DB_DSN=postgres://user:password@localhost:5432/meudb?sslmode=disable
 # DB_ENABLED=true
 # DB_DRIVER=postgres
 # DB_DSN=postgres://user:password@localhost:5432/analytics?sslmode=disable
+
+# Réplica de leitura (opcional): leituras do ORM fora de transação vão
+# para ela; escritas e transações, sempre para o primário (ver seção 12).
+# DB_READ_DSN=postgres://user:password@replica:5432/meubanco?sslmode=disable
+# Prazo padrão de cada query (sem ctx com deadline) e limiar do log de
+# queries lentas. Valores em ms ou duração Go.
+# DB_QUERY_TIMEOUT=5s
+# DB_SLOW_QUERY_MS=200
 
 # ── Cache ─────────────────────────────────────────────────────────
 CACHE_ENABLED=false
@@ -185,17 +214,72 @@ PASSWORD_PEPPER=seu-pepper-forte-aqui
 # Gere com: openssl rand -base64 32
 FIELD_ENCRYPTION_KEY=sua-chave-de-criptografia-forte-aqui
 
+# Rotação de chaves (opcional, substituem as duas acima): "id:valor,..."
+# A PRIMEIRA da lista é a atual; as demais só verificam/decifram dados
+# antigos. O id vai gravado no hash (kid=) e no valor cifrado ($enc$<id>$).
+# Senhas com pepper antigo são refeitas no próximo login; campos cifrados
+# migram com "go run main.go rotatekeys" (seção 4).
+# PASSWORD_PEPPERS=2:pepper-novo,1:pepper-antigo
+# FIELD_ENCRYPTION_KEYS=2:chave-nova,1:chave-antiga
+
+# Sessões e revogação de tokens: memory (padrão) ou redis. Com redis,
+# sobrevivem a restart e são compartilhadas entre réplicas. Sem
+# SESSION_REDIS_ADDR, usa CACHE_REDIS_ADDR/CACHE_PASSWORD.
+# SESSION_DRIVER=redis
+# SESSION_REDIS_ADDR=127.0.0.1:6379
+# SESSION_REDIS_PASSWORD=
+
+# ── Realtime entre réplicas (opcional) ────────────────────────────
+# Com redis, um Broadcast/Push feito numa réplica chega aos WebSockets
+# conectados em todas (pub/sub). Sem REALTIME_REDIS_ADDR, usa o do cache.
+# REALTIME_DRIVER=redis
+# REALTIME_REDIS_ADDR=127.0.0.1:6379
+# REALTIME_REDIS_PASSWORD=
+# REALTIME_CHANNEL=kyrux:realtime
+
+# ── EventBus ──────────────────────────────────────────────────────
+# Handlers rodam num pool fixo de workers com fila; fila cheia → o
+# Publish executa o handler na própria goroutine (backpressure).
+# EVENTS_WORKERS=64
+# EVENTS_QUEUE=10000
+
 # Content-Security-Policy padrão (opcional) — vazia usa o DefaultCSP
 # embutido (ver seção 9). Sobrescreve só a política global; exceções por
 # rota continuam via secmiddleware.CSPOverride no código.
 # CSP_POLICY=default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:
+
+# ── Idioma (seção 40) ─────────────────────────────────────────────
+# APP_LOCALE=pt-BR
+
+# ── Log (seção 41) ────────────────────────────────────────────────
+# LOG_CHANNEL=stdout        # stdout, stderr, single, daily ou stack
+# LOG_STACK=stdout,daily    # canais do stack
+# LOG_LEVEL=info            # debug, info, warn, error
+# LOG_FORMAT=text           # text ou json
+# LOG_PATH=storage/logs/kyrux.log
+# LOG_DAYS=14               # retenção do daily
+
+# ── Storage (seção 39) ────────────────────────────────────────────
+# STORAGE_DISK=local
+# STORAGE_LOCAL_ROOT=medias
+# STORAGE_LOCAL_URL=/medias
+
+# ── Clientes HTTP nomeados (seção 43) ─────────────────────────────
+# HTTP_PAGAMENTOS_URL=https://api.gateway.com
+# HTTP_PAGAMENTOS_TIMEOUT=10s
+# HTTP_PAGAMENTOS_TOKEN=
+# HTTP_PAGAMENTOS_RETRIES=2
 
 # ── Runtime (opcional) ────────────────────────────────────────────
 # Percentual de GC do Go. Padrão: 100. Reduzir (ex: 75) diminui heap, aumenta frequência de GC.
 # RUNTIME_GOGC=75
 ```
 
-> Em produção `SECRET_KEY`, `PASSWORD_PEPPER`, `FIELD_ENCRYPTION_KEY` e `ALLOWED_HOSTS` são **obrigatórios** — o servidor recusa iniciar sem eles.
+> Em produção `SECRET_KEY`, `PASSWORD_PEPPER` (ou `PASSWORD_PEPPERS`), `FIELD_ENCRYPTION_KEY` (ou `FIELD_ENCRYPTION_KEYS`) e `ALLOWED_HOSTS` são **obrigatórios** — o servidor recusa iniciar sem eles.
+>
+> As chaves usadas por cada recurso (tokens de API, captcha, CSRF…) são
+> derivadas de `SECRET_KEY` por finalidade (`crypton.DeriveKey(secret, "auth-token")`):
+> vazar a de um recurso não compromete as outras.
 
 ### `SERVER_HOST=0.0.0.0` é o endereço de *bind*, não de acesso
 
@@ -289,6 +373,28 @@ go run main.go removemigration 0003 all    # remove do disco + da tabela kyrux_m
 Remove a migration pelo número (prefixo `NNNN`). A variante `all` requer `DB_ENABLED=true`.
 Útil para corrigir uma migration gerada com erro antes de aplicá-la em produção.
 
+### Rotacionar a chave de campos cifrados
+
+```bash
+go run main.go rotatekeys --dry-run   # só conta o que mudaria
+go run main.go rotatekeys
+```
+
+Lê os models (`apps/*/models`, auth e admin), acha as colunas
+`kyrux:"encrypt"` e recifra com a chave atual os valores gravados com outra.
+Fluxo completo:
+
+1. coloque a chave nova no início: `FIELD_ENCRYPTION_KEYS=2:nova,1:antiga`;
+2. faça o deploy — leituras usam o id gravado em cada valor, escritas novas
+   já saem com a chave 2;
+3. rode `rotatekeys`;
+4. só então remova `1:antiga` do `.env`.
+
+Para o pepper de senha (`PASSWORD_PEPPERS`) não há comando: o hash não se
+desfaz, então cada senha é refeita com o pepper atual no próximo login bem
+sucedido. Mantenha o pepper antigo na lista enquanto houver usuários sem
+logar desde a troca.
+
 ### Rodar os benchmarks do framework
 
 ```bash
@@ -300,6 +406,28 @@ em sequência (microbenchmark, framework sem TCP, regressão e throughput real) 
 salva a saída completa em `benchmark/benchmark_AAAA-MM-DD_HH-MM-SS.txt`, junto
 com a versão do Go e o modelo de CPU detectado. Atalho para não digitar os
 comandos `go test` de cada camada manualmente.
+
+### Comandos do projeto, seeders e factories
+
+```bash
+go run main.go makecommand <app> <nome>   # esqueleto de comando (seção 36)
+go run main.go makeseeder <app> <nome>    # esqueleto de seeder (seção 37)
+go run main.go seed [nome...]             # roda os seeders
+go run main.go <app>:<comando> [args]     # roda um comando do projeto
+go run main.go help                       # lista tudo, inclusive os do projeto
+```
+
+### Agendador e fila
+
+```bash
+go run main.go schedule:list          # tarefas agendadas e próxima execução (seção 35)
+go run main.go schedule:run <nome>    # roda uma tarefa agora
+go run main.go schedule:work          # só o agendador, sem servidor HTTP
+go run main.go queue:failed           # tarefas que falharam (fila redis — seção 42)
+go run main.go queue:retry <id|all>
+go run main.go queue:forget <id>
+go run main.go queue:flush
+```
 
 ---
 
@@ -486,6 +614,20 @@ ctx.Request.Method    // "GET", "POST", etc.
 ctx.Request.Header    // http.Header
 ctx.Writer            // http.ResponseWriter
 ```
+
+#### Prazo por rota (downloads, exports, SSE)
+
+`SERVER_WRITE_TIMEOUT` vale para todas as rotas. Uma rota que precisa de mais
+tempo estende o próprio prazo:
+
+```go
+func ExportView(ctx *router.Context) {
+    ctx.SetWriteDeadline(5 * time.Minute) // 0 = sem prazo
+    // ... escreve o CSV aos poucos
+}
+```
+
+`ctx.SetReadDeadline(d)` faz o mesmo para a leitura do corpo (uploads).
 
 ---
 
@@ -682,6 +824,18 @@ statics/              ← raiz do projeto
 
 Use estáticos globais para arquivos compartilhados entre apps (ex: reset CSS, framework JS, fontes, ícones do site); use estáticos por app para arquivos exclusivos de um app.
 
+### Versionamento e compressão dos estáticos
+
+`{{ statics "app" "styles/site.css" }}` gera `/app/statics/styles/site.css?v=3f9a1c0b2e`,
+onde `v` é o hash do conteúdo (recalculado quando o arquivo muda). Mudou o
+CSS → muda a URL → o navegador baixa de novo, sem precisar limpar cache.
+
+Fora de debug, o handler de estáticos responde com gzip quando o cliente
+aceita: usa o `arquivo.gz` pré-comprimido se existir ao lado do original
+(`gzip -k -9 site.css`); senão comprime uma vez e guarda em memória (até 2 MB
+por arquivo). O gzip dinâmico das respostas HTML usa o nível mais rápido
+(`compress.SetLevel` muda isso).
+
 ---
 
 ## 8. CSRF
@@ -731,6 +885,18 @@ da validação CSRF no `Register` do app:
 import "kyrux/core/security/csrf"
 
 csrf.Exempt("/api/")
+```
+
+### Origem da requisição (Sec-Fetch-Site / Origin)
+
+Antes do token, o middleware usa `http.CrossOriginProtection` da stdlib:
+POST/PUT/PATCH/DELETE vindos de outro site (pelo header `Sec-Fetch-Site`, ou
+`Origin` × `Host` nos navegadores antigos) são recusados com 403, mesmo com
+token válido. Se um front em outro domínio precisa postar no seu backend,
+libere a origem:
+
+```go
+csrf.AddTrustedOrigin("https://app.meusite.com.br")
 ```
 
 ---
@@ -848,6 +1014,19 @@ header que `SecureHeaders` já escreveu. Também funciona sem
 `SecureHeaders` ativo (development): só adiciona um header a mais,
 inofensivo.
 
+> `r.Use(...)` só pode ser chamado **antes** de registrar rotas: o router
+> monta a cadeia de middlewares no registro, então um `Use` depois de
+> `Handle` não valeria para as rotas já registradas. Por isso ele entra em
+> pânico nesse caso, para o erro aparecer no boot.
+
+### Rate limit
+
+O rate limit agrupa IPv6 por prefixo `/64` (um cliente IPv6 costuma ter o
+`/64` inteiro, então limitar por endereço seria inútil) e guarda no máximo
+`secmiddleware.MaxRateLimitEntries` (100 mil) chaves: além disso, os IPs
+novos dividem um balde comum até as entradas antigas expirarem — memória
+limitada mesmo sob ataque com IPs aleatórios.
+
 ---
 
 ## 10. Banco de Dados
@@ -952,6 +1131,11 @@ err := fw.DB.Use().Transaction(func(tx *database.Tx) error {
 // Retorna uma cópia da conexão com o schema definido — a original não é alterada.
 db := fw.DB.Use().WithSchema("tenant_abc")
 ```
+
+> O nome do schema vai direto no SQL (não dá para usar placeholder em
+> identificador), por isso `WithSchema` aceita só `[A-Za-z_][A-Za-z0-9_]*`
+> (até 63 caracteres) e entra em pânico com qualquer outra coisa. Se o nome
+> vem de entrada do usuário, valide antes com `database.ValidSchema(nome)`.
 
 Todas as queries executadas com essa conexão usarão `tenant_abc.<tabela>` automaticamente.
 Veja a seção [ORM](#12-orm) para uso completo com multi-tenant.
@@ -1578,6 +1762,119 @@ func ListaView(ctx *router.Context) {
 }
 ```
 
+### Contexto e timeout
+
+Toda query aceita um `context.Context` — cancelou a requisição, a query para:
+
+```go
+posts, err := orm.FromDB[Post](db).Ctx(ctx.Request.Context()).Where("ativo = ?", true).All()
+err = orm.CreateContext(ctx.Request.Context(), db, &post)
+err = db.TransactionContext(ctx.Request.Context(), func(tx *database.Tx) error {
+    return orm.CreateTx(tx, &post) // herda o ctx da transação
+})
+```
+
+Sem deadline no ctx, vale `DB_QUERY_TIMEOUT`.
+
+### Réplica de leitura
+
+Com `DB_READ_DSN`, `All`, `First`, `Count`, `Exists`, `Pluck` etc. fora de
+transação vão para a réplica. Para ler o que acabou de gravar (atraso de
+replicação), force o primário:
+
+```go
+u, err := orm.FromDB[User](db).Primary().Where("id = ?", id).First()
+```
+
+### Relações com `With`
+
+Declare o campo com a tag `rel:<coluna>`. Em `[]R` é has-many (a coluna está
+em R); em `*R` é belongs-to (a coluna está no próprio model):
+
+```go
+type Post struct {
+    ID          int64 `kyrux:"pk"`
+    AutorID     int64
+    Autor       *Autor       `kyrux:"rel:autor_id"` // belongs-to
+    Comentarios []Comentario `kyrux:"rel:post_id"`  // has-many
+}
+
+posts, err := orm.FromDB[Post](db).With("Autor", "Comentarios").Limit(20).All()
+```
+
+Uma query por relação (`WHERE ... IN (...)`, em lotes), nunca uma por linha.
+Campos `rel:` não são colunas. `Each` não aceita `With` (use `Chunk`).
+
+### Escrita: Save, Upsert, Increment
+
+```go
+// Save atualiza todas as colunas pela PK.
+err := orm.Save(db, &post)
+
+// Lock otimista: campo inteiro com kyrux:"version". O UPDATE exige a versão
+// lida e a incrementa; se outro processo gravou antes → orm.ErrStaleObject.
+type Pedido struct {
+    ID      int64 `kyrux:"pk"`
+    Status  string
+    Versao  int64 `kyrux:"version"`
+}
+
+// Upsert: insere ou atualiza pelas colunas de conflito (ON CONFLICT,
+// ON DUPLICATE KEY ou MERGE, conforme o banco).
+err = orm.Upsert(db, &estoque, []string{"sku"}, "quantidade", "atualizado_em")
+
+// Contadores sem ler-e-gravar (sem corrida):
+err = orm.FromDB[Post](db).Where("id = ?", id).Increment("visualizacoes", 1)
+err = orm.FromDB[Produto](db).Where("id = ?", id).Decrement("estoque", 2)
+```
+
+### Leitura: Pluck e Chunk
+
+```go
+emails, err := orm.Pluck[User, string](orm.FromDB[User](db).Where("ativo = ?", true), "email")
+
+// Percorre a tabela em lotes pela PK (keyset, não OFFSET) — memória constante.
+err = orm.FromDB[User](db).Chunk(500, func(lote []User) error {
+    return enviarNewsletter(lote)
+})
+```
+
+### Campos `hash` e `encrypt`
+
+- `kyrux:"encrypt"` aceita `string`, `*string`, `[]byte` e `sql.NullString`;
+  `kyrux:"hash"` aceita `string` e `crypton.Hashed`. Qualquer outro tipo
+  faz o registro do model entrar em pânico — o framework nunca grava em
+  texto puro um campo marcado.
+- O ORM sempre faz o hash de um campo `hash` vindo do struct, mesmo que o
+  valor já pareça um hash Argon2id (`$argon2id$...`): senão, quem mandasse
+  esse texto como "senha" gravaria um hash escolhido por ele. Para gravar um
+  hash já pronto, use o tipo `crypton.Hashed`:
+
+```go
+u.Password = crypton.Hashed(hashJaCalculado) // não é refeito
+```
+
+### Placeholders e `??`
+
+O ORM troca `?` pelo placeholder do banco (`$1`, `@p1`, `:1`) ignorando o que
+está dentro de aspas e comentários. Para um `?` literal fora de aspas (ex.:
+operador JSONB do Postgres), escreva `??`:
+
+```go
+orm.FromDB[Doc](db).Where("dados ?? 'chave'").All() // → dados ? 'chave'
+```
+
+### Bancos suportados
+
+PostgreSQL (lib/pq e pgx), MySQL/MariaDB, SQLite, SQL Server e Oracle. A
+paginação (`LIMIT/OFFSET`, `OFFSET … FETCH`), o retorno da PK no INSERT
+(`RETURNING`, `OUTPUT INSERTED`, `RETURNING INTO`), o limite de parâmetros e
+de itens em `IN` (Oracle: 1000) e a detecção de violação de UNIQUE (que o
+`GetOrCreate`/`UpdateOrCreate` usam para resolver corrida entre dois
+INSERTs) seguem o dialeto. `WhereIn` arredonda o número de
+placeholders para a próxima potência de 2, o que mantém o cache de
+statements pequeno.
+
 ---
 
 ## 13. Cache
@@ -1638,10 +1935,22 @@ func ListaView(ctx *router.Context) {
 
 Sessões em memória server-side com TTL configurável via `SESSION_TTL`. O cookie `kyrux_session` é `HttpOnly`, `SameSite=Strict` e `Secure` em produção — a flag Secure é aplicada automaticamente pelo bootstrap quando `APP_ENV=production`, inclusive atrás de proxy reverso (nginx/Caddy).
 
-> ⚠️ **Estado em memória**: sessões (e revogações de JWT) vivem no processo.
-> Reiniciar/redeployar desloga todos os usuários, e múltiplas réplicas atrás de
-> load balancer não compartilham sessões — nesse cenário, use *sticky sessions*
-> no balanceador até existir backend externo (ex: Redis).
+> **Memória ou Redis.** Com o padrão (`SESSION_DRIVER=memory`), sessões e
+> revogações de token vivem no processo: restart desloga todo mundo e
+> réplicas não compartilham sessão. Com `SESSION_DRIVER=redis`, as duas ficam
+> no Redis — sobrevivem a deploy e funcionam atrás de load balancer sem
+> sticky sessions. Em produção, se o Redis não responder no boot, o servidor
+> não sobe (não cai para memória em silêncio).
+>
+> No Redis os valores são gravados com `encoding/gob`. Tipos próprios (structs
+> guardadas com `sess.Set`) precisam ser registrados uma vez:
+>
+> ```go
+> func init() { session.RegisterType(&Carrinho{}) }
+> ```
+>
+> Na memória, visitantes anônimos ocupam no máximo metade da capacidade —
+> um flood de sessões anônimas não expulsa sessões de usuários logados.
 
 ### API de sessão direta
 
@@ -1868,6 +2177,17 @@ claims, err := fw.Auth.ValidateToken(token)
 // claims.ExpiresAt time.Time
 ```
 
+#### Revogar e invalidar tokens
+
+```go
+err := fw.Auth.RevokeToken(claims) // logout de API — devolve erro (ex.: Redis fora)
+```
+
+Cada token carrega uma versão derivada do hash de senha do usuário: trocar a
+senha invalida **todos** os tokens daquele usuário, sem lista de revogação.
+A chave de assinatura é derivada de `SECRET_KEY` só para tokens — trocar o
+`SECRET_KEY` também invalida todos.
+
 #### Middleware `RequireAuth`
 
 O token deve vir no header `Authorization: Bearer <token>`. As claims ficam em `ctx.Get("claims")`.
@@ -1915,7 +2235,13 @@ func init() {
 fw.Events.Unsubscribe("usuario.criado")
 ```
 
-> Handlers do EventBus rodam em goroutines separadas. Use sincronização se necessário.
+> Handlers do EventBus rodam num pool fixo de workers (`EVENTS_WORKERS`, padrão
+> 64) com fila (`EVENTS_QUEUE`, padrão 10 000) — nunca uma goroutine por
+> evento. Fila cheia: o `Publish` roda o handler na goroutine de quem
+> publicou, o que freia o produtor em vez de estourar a memória. No
+> shutdown, `fw.Events.Close()` para os workers (handlers em execução
+> terminam; eventos ainda na fila são descartados). Use sincronização
+> se o handler mexe em estado compartilhado.
 
 ### Fila de tarefas (Queue)
 
@@ -2037,9 +2363,23 @@ View salva no banco
 
 Zero JavaScript escrito pelo desenvolvedor.
 
+### Várias réplicas (Redis pub/sub)
+
+Cada réplica só enxerga os WebSockets conectados nela. Com
+`REALTIME_DRIVER=redis`, todo `Push`/`Broadcast` também é publicado no canal
+`REALTIME_CHANNEL`, e as outras réplicas entregam aos seus clientes. Para
+ligar manualmente: `fw.Realtime.EnableRedis(rdb, "kyrux:realtime")`.
+
 ---
 
 ## 18. Páginas de Erro
+
+> O app `apps/test` traz a página inicial do framework e um conjunto de
+> páginas de erro prontas: `templates/errors/error.html` registrado com
+> `errors.Set` para todos os códigos (só em production). Visite
+> `/test/errors/` para ver cada uma. `errors.Codes()` e `errors.Info(code)`
+> dão a lista de códigos e o título/mensagem padrão de cada um. Para
+> personalizar, edite o template ou copie o padrão para o seu app.
 
 ### Comportamento por ambiente
 
@@ -2132,6 +2472,14 @@ O status é verificado via `Ping` com timeout de 2 segundos a cada acesso ao das
 - `●` vermelho — conexão inacessível ou timeout
 
 > O debug dashboard só é registrado em `APP_ENV=development`. Em produção a rota não existe.
+
+### Queries: lentas, recentes e N+1
+
+Em development o dashboard mostra as queries mais lentas, as últimas
+executadas e alertas de **N+1**: a mesma query (mesmo SQL) executada 5 vezes
+ou mais numa única requisição, com a rota que causou. A correção costuma ser
+`With(...)` ou `Prefetch`. Em qualquer ambiente, queries acima de
+`DB_SLOW_QUERY_MS` vão para o log.
 
 ---
 
@@ -2743,6 +3091,14 @@ Não comparar números entre camadas — cada uma mede uma coisa diferente.
 > banco chegavam a medir de 2x a 4x mais lento do que o framework
 > realmente entrega (o handler nunca foi o gargalo; o cliente de teste é
 > que media errado).
+
+### Benchmarks realistas e teste de carga
+
+`BenchmarkRealisticDBTemplate` (em `core/router/benchmark/`) mede uma rota com
+middleware, query pelo ORM e template — esse número é o que serve para
+comparar com outros frameworks, não o do router puro. Para carga com rede e
+Postgres de verdade, há scripts de `wrk` e `k6` e o passo a passo em
+`core/router/benchmark/load/README.md`.
 
 ---
 
@@ -3415,15 +3771,17 @@ No template:
 
 `ImageHandler` gera um código novo a cada requisição (útil pra um "gerar
 outro" no front — troque o `src` da imagem com um cache-buster, ex:
-`?t=Date.now()`) e guarda na sessão do visitante, substituindo o anterior.
-`Verify` confere a resposta contra o código da sessão e o consome (uso
-único) independente do resultado — sempre precisa de uma imagem nova pra
-uma nova tentativa.
+`?t=Date.now()`). O código não fica em sessão: vai num cookie
+(`kyrux_captcha`, `__Host-` em produção) com o HMAC do código, validade de
+5 minutos e um nonce — assim, pedir milhões de imagens não cria sessões nem
+expulsa as de usuários logados. `Verify` confere a resposta contra o cookie
+e o consome (uso único, pelo nonce) independente do resultado — sempre
+precisa de uma imagem nova pra uma nova tentativa. `captcha.NewStore`
+continua aceitando o `*session.Store` por compatibilidade, mas não o usa.
 
 ### Primitivas de baixo nível
 
-Pra guardar o código em outro lugar que não sessão (ex: banco, num fluxo
-sem cookie):
+Pra guardar o código em outro lugar (ex: banco, num fluxo sem cookie):
 
 ```go
 code, err := captcha.New()      // código aleatório de captcha.CodeLength dígitos
@@ -3437,6 +3795,626 @@ ou 1/I/l), desenhada com `image`/`image/png` da stdlib — sem
 `golang.org/x/image` nem nenhuma outra dependência de terceiros. Ruído de
 fundo (linhas e pontos aleatórios) e leve inclinação por caractere
 dificultam OCR automatizado simples.
+
+---
+
+## 31. Validação
+
+`core/validation` valida mapas ou structs com regras no estilo `required|min:3`.
+As mensagens já vêm em português e podem ser traduzidas (ver [seção 40](#40-traduções-i18n)).
+
+```go
+type CadastroForm struct {
+    Nome   string `form:"nome"  validate:"required|min:3|max:80" label:"Nome completo"`
+    Email  string `form:"email" validate:"required|email|unique:users,email"`
+    Senha  string `form:"senha" validate:"required|min:8|confirmed"` // exige senha_confirmation
+    CPF    string `form:"cpf"   validate:"nullable|cpf"`
+    Idade  *int   `form:"idade" validate:"integer|between:18,120"`
+    Aceite bool   `form:"aceite" validate:"accepted"`
+}
+
+errs := validation.Struct(&form)          // nil = tudo certo
+errs := validation.Map(dados, map[string]string{"cep": "required|regex:^\\d{5}-?\\d{3}$"})
+
+errs.Has("email")    // bool
+errs.First("email")  // primeira mensagem do campo
+```
+
+O nome do campo vem da tag `form`, depois `json`, depois snake_case. O rótulo
+mostrado na mensagem vem de `label` ou do nome humanizado.
+
+Campo vazio só passa pelas regras `required*`, `accepted` e `present`; as
+demais só valem para o que foi preenchido, sem precisar de `nullable`.
+
+`bail` para no primeiro erro do campo. `required` sempre para.
+
+| Grupo | Regras |
+|---|---|
+| Presença | `required`, `present`, `required_if:campo,valor`, `required_unless:campo,valor`, `required_with:a,b`, `required_without:a,b`, `accepted` |
+| Tipo | `string`, `numeric`, `integer`, `boolean` |
+| Tamanho | `min:n`, `max:n`, `between:a,b`, `size:n` (número com `numeric`/`integer`; senão tamanho do texto ou da lista), `digits:n` |
+| Formato | `email`, `url`, `uuid`, `alpha`, `alpha_num`, `alpha_dash`, `regex:…`, `not_regex:…`, `starts_with:a,b`, `ends_with:a,b`, `in:a,b`, `not_in:a,b` |
+| Comparação | `confirmed` (campo + `_confirmation`), `same:outro`, `different:outro` |
+| Datas | `date`, `before:2026-01-01`, `after:today` (aceita `today`/`hoje`, `now`/`agora` ou outro campo) |
+| Brasil | `cpf`, `cnpj` |
+| Banco | `unique:tabela,coluna[,CampoOuValorIgnorado[,coluna_pk]]`, `exists:tabela[,coluna]` |
+
+Na edição, `unique:users,email,ID` ignora a própria linha: o terceiro
+parâmetro é o campo `ID` do struct.
+
+`unique` e `exists` usam o banco padrão, que o bootstrap liga sozinho; sem
+banco, a regra falha.
+
+Regra própria:
+
+```go
+validation.Register("cep", func(f validation.Field) bool {
+    return regexp.MustCompile(`^\d{5}-?\d{3}$`).MatchString(f.String())
+}, "O campo :field deve ser um CEP válido.")
+```
+
+---
+
+## 32. Formulários, Bind e Upload
+
+O `Context` lê formulário, JSON e arquivos sem código repetido:
+
+```go
+ctx.Form("nome")            // campo do formulário
+ctx.FormDefault("pag", "1")
+ctx.FormAll("tags")         // []string
+ctx.Input("nome")           // JSON do corpo, depois formulário, depois query string
+ctx.Has("nome")
+ctx.Body()                  // corpo bruto ([]byte, lido uma vez e guardado)
+```
+
+`ctx.Bind(&dst)` preenche um struct: com JSON quando o `Content-Type` é JSON,
+senão a partir do formulário pela tag `form`. Converte:
+
+- texto, inteiros e números (aceita vírgula decimal: `19,90`);
+- `bool`;
+- ponteiros (vazio vira `nil`);
+- listas;
+- `time.Time`;
+- `*multipart.FileHeader`.
+
+`form:"-"` ignora o campo.
+
+`ctx.Validate(&dst)` faz Bind + validação numa chamada:
+
+```go
+func Cadastrar(ctx *router.Context) {
+    var f CadastroForm
+    if errs := ctx.Validate(&f); errs != nil {
+        render.For("contas").Render(ctx, "cadastro.html", map[string]any{"errors": errs, "form": f})
+        return
+    }
+    // f está preenchido e válido
+}
+```
+
+Valor que não converte (ex.: `"abc"` num `int`) vira erro no próprio campo.
+Corpo ilegível vira erro em `"_body"`.
+
+Upload:
+
+```go
+fh, err := ctx.File("foto")        // router.ErrNoFile se não veio
+fotos := ctx.Files("fotos")        // vários
+nome := router.SafeFilename(fh.Filename)
+err = ctx.SaveFile(fh, "medias/fotos/"+nome)
+
+// ou no storage (seção 39), com nome aleatório:
+caminho, err := storage.PutUpload(ctx.Request.Context(), fw.Storage.Disk(), "fotos", fh)
+```
+
+`router.MaxMultipartMemory` (8 MB) é o quanto do upload fica em memória
+antes de ir para arquivo temporário.
+
+---
+
+## 33. Grupos de Rotas
+
+`router.Group` aplica um prefixo e middlewares a várias rotas e pode ser
+aninhado:
+
+```go
+var urlpatterns = []router.URLPattern{
+    router.Get("/", views.Inicio, "inicio"),
+
+    router.Group("/painel", []router.URLPattern{
+        router.Get("/", views.Painel, "painel"),
+        router.Group("/pedidos", []router.URLPattern{
+            router.Get("/", views.Pedidos, "pedidos"),
+            router.Post("/{id:int}/cancelar/", views.Cancelar, "pedido-cancelar"),
+        }, authz.Can("gerenciar-pedidos")),
+    }, exigirLogin),
+}
+```
+
+Os middlewares do grupo rodam depois dos globais, na ordem dada; os do grupo
+de fora rodam antes dos de dentro.
+
+Os atalhos `Get`, `Post`, `Put`, `Patch` e `Delete` equivalem a
+`router.Path("MÉTODO", …)`. O prefixo também aceita domínio
+(`"api.meusite.com/v1"`).
+
+---
+
+## 34. Permissões (Gates e Policies)
+
+`core/security/authz` decide o que cada usuário pode fazer. Sem regra para
+uma ação, a resposta é sempre **não**.
+
+```go
+// Gate: regra com nome
+authz.Define("ver-relatorios", func(u *auth.User, _ ...any) bool { return u.IsStaff })
+
+// Policy: um método por ação, para um model
+type PostPolicy struct{}
+func (PostPolicy) Update(u *auth.User, p *Post) bool { return p.AutorID == u.ID }
+func (PostPolicy) ViewAny(u *auth.User) bool          { return true }
+authz.RegisterPolicy[*Post](PostPolicy{})
+
+// Superusuário pode tudo
+authz.Before(func(u any, _ string) (bool, bool) {
+    if x, ok := u.(*auth.User); ok && x.IsAdmin { return true, true }
+    return false, false // não decidiu: segue para as regras
+})
+```
+
+Verificação:
+
+```go
+user := authz.User(ctx)                     // usuário da sessão (nil se anônimo)
+if authz.Allows(user, "update", post) { ... }
+if err := authz.Authorize(user, "update", post); err != nil { // authz.ErrForbidden
+    ctx.Writer.WriteHeader(403); return
+}
+
+// na rota, via grupo:
+router.Group("/relatorios", []router.URLPattern{
+    router.Get("/", views.Relatorios, "relatorios"),
+}, authz.Can("ver-relatorios"))
+```
+
+A ação `"view-any"` chama o método `ViewAny`. A policy é escolhida pelo tipo
+do primeiro argumento.
+
+Com banco configurado, o bootstrap liga `authz.User` ao usuário da sessão
+(`auth.GetUser`). Em outro esquema de login, use `authz.SetUserResolver`.
+
+O middleware `authz.Can` responde 403 quando a ação não é permitida.
+
+---
+
+## 35. Agendador de Tarefas
+
+`fw.Schedule` roda tarefas em horários definidos, sem cron no sistema.
+Registre no `Register` do app:
+
+```go
+func Register(r *router.Router, fw *bootstrap.Framework) {
+    fw.Schedule.DailyAt("limpar-sessoes", "03:00", func(ctx context.Context) error {
+        return limparSessoes(ctx, fw.DB.Use())
+    }).OnOneServer()
+
+    fw.Schedule.Every("sincronizar-estoque", 10*time.Minute, sincronizar).
+        WithoutOverlapping().Timeout(5 * time.Minute)
+
+    fw.Schedule.Cron("relatorio-semanal", "0 8 * * 1", enviarRelatorio) // segunda, 08:00
+}
+```
+
+Atalhos de horário: `EveryMinute`, `Hourly`, `Daily`, `Weekly`, `Monthly`.
+`Cron` aceita os 5 campos padrão (com `*/5`, `1-5`, listas) e `@hourly`,
+`@daily` etc.
+
+Os horários seguem o `APP_TIMEZONE`.
+
+| Opção | Efeito |
+|---|---|
+| `.WithoutOverlapping()` | pula o horário se a execução anterior ainda roda |
+| `.OnOneServer()` | com várias réplicas, só uma executa cada horário (usa o Redis de `SESSION_DRIVER=redis`) |
+| `.Timeout(d)` | cancela o `ctx` da tarefa depois de `d` |
+
+O agendador começa junto com o servidor (`fw.Run`). Panic numa tarefa é
+registrado no log e não derruba o processo.
+
+```bash
+go run main.go schedule:list          # tarefas e próxima execução
+go run main.go schedule:run <nome>    # roda uma agora
+go run main.go schedule:work          # só o agendador, sem servidor HTTP
+```
+
+---
+
+## 36. Comandos de Terminal do Projeto
+
+```bash
+go run main.go makecommand loja relatorio-mensal   # cria apps/loja/command_relatorio_mensal.go
+go run main.go loja:relatorio-mensal --mes=2026-11 --enviar
+```
+
+```go
+func init() {
+    console.Register(console.Command{
+        Name:        "loja:relatorio-mensal",
+        Description: "gera o relatório do mês",
+        Usage:       "loja:relatorio-mensal [--mes=2026-11] [--enviar]",
+        Run: func(c *console.Context) error {
+            fw, err := c.Framework()      // banco, fila, e-mail… do .env (fechado no fim)
+            if err != nil { return err }
+            mes := c.Flag("mes", time.Now().Format("2006-01"))
+            if !c.Confirm("Gerar " + mes + "?") { return nil }
+            c.Table([]string{"Produto", "Vendas"}, linhas)
+            return nil
+        },
+    })
+}
+```
+
+O `Context` também tem:
+
+- `Args`, `Arg(i)`, `Bool("flag")`;
+- `Ask(pergunta, padrão)`;
+- `Info`, `Warn`, `Error`.
+
+Os comandos do projeto aparecem em `go run main.go help`.
+
+---
+
+## 37. Seeders e Factories
+
+**Seeders** populam o banco:
+
+```bash
+go run main.go makeseeder loja produtos   # cria apps/loja/seed_produtos.go
+go run main.go seed                       # todos, na ordem de registro
+go run main.go seed produtos              # só os nomeados
+```
+
+```go
+func init() {
+    seed.Register("produtos", func(ctx context.Context, db *database.DB) error {
+        _, err := produtoFactory.Count(50).CreateContext(ctx, db)
+        return err
+    })
+}
+```
+
+Um erro interrompe a execução. Para um seeder tudo-ou-nada, use
+`db.TransactionContext` dentro dele.
+
+**Factories** criam registros de exemplo com dados realistas em pt-BR:
+
+```go
+var produtoFactory = factory.New(func(f *factory.Faker) Produto {
+    return Produto{Nome: f.Words(2), Preco: f.Float(5, 500, 2), SKU: f.UUID()}
+})
+
+lista, err := produtoFactory.Count(20).Create(db)              // grava 20 (PKs preenchidas)
+caro, err  := produtoFactory.State(func(p *Produto) { p.Preco = 9999 }).CreateOne(db)
+soMemoria  := produtoFactory.Count(3).Make()                   // não grava
+factory.Seed(42)                                               // sequência reprodutível
+```
+
+O `Faker` gera:
+
+- pessoas e contas: `Name`, `FirstName`, `Username` (único), `Email`;
+- documentos: `CPF` e `CNPJ` (válidos);
+- contato e endereço: `Phone`, `CEP`, `City`, `State`, `Address`;
+- texto: `Word`, `Sentence`, `Paragraph`, `Slug`;
+- números e acaso: `Int`, `Float`, `Bool`, `Chance`, `UUID`;
+- datas: `Date`, `Past`, `Future`;
+- escolha entre opções: `factory.Pick(f, "PIX", "boleto", "cartão")`.
+
+---
+
+## 38. ORM: Soft Delete, Muitos-para-Muitos, Polimórficas e Eventos
+
+### Soft delete
+
+```go
+type Post struct {
+    ID        int64      `db:"id" kyrux:"pk"`
+    Titulo    string     `db:"titulo"`
+    DeletedAt *time.Time `db:"deleted_at" kyrux:"softdelete"` // ou sql.NullTime
+}
+
+orm.FromDB[Post](db).Where("id = ?", 7).Delete()      // marca deleted_at
+orm.FromDB[Post](db).All()                            // ignora as marcadas
+orm.FromDB[Post](db).WithTrashed().All()              // todas
+orm.FromDB[Post](db).OnlyTrashed().All()              // só as marcadas
+orm.FromDB[Post](db).OnlyTrashed().Where("id = ?", 7).Restore()
+orm.FromDB[Post](db).Where("id = ?", 7).ForceDelete() // apaga de verdade
+orm.Trashed(&post)                                    // bool
+```
+
+### Muitos-para-muitos e polimórficas
+
+```go
+type Post struct {
+    ID          int64        `db:"id" kyrux:"pk"`
+    Tags        []Tag        `kyrux:"m2m:post_tags"`       // post_tags(post_id, tag_id)
+    Comentarios []Comentario `kyrux:"morph:commentable"`   // comentarios.commentable_type/_id
+}
+type Comentario struct {
+    ID              int64  `db:"id" kyrux:"pk"`
+    CommentableType string `db:"commentable_type"` // orm.MorphType[Post]() = "posts"
+    CommentableID   int64  `db:"commentable_id"`
+    Texto           string `db:"texto"`
+}
+
+posts, err := orm.FromDB[Post](db).With("Tags", "Comentarios").All()
+
+orm.Relate(db, &post, "Tags").Attach(1, 2)   // ignora as já ligadas
+orm.Relate(db, &post, "Tags").Detach(2)      // sem ids: desliga todas
+orm.Relate(db, &post, "Tags").Sync(1, 3)     // fica exatamente 1 e 3
+```
+
+Colunas da pivô diferentes do padrão: `m2m:pivo:coluna_deste:coluna_do_outro`.
+
+O `makemigrations` gera a tabela pivô com chave única nas duas colunas. Os
+campos de relação nunca viram coluna.
+
+### Eventos de model
+
+```go
+// No próprio model (ponteiro):
+func (p *Pedido) BeforeCreate(ctx context.Context) error { p.Codigo = gerarCodigo(); return nil }
+
+// Ou de fora (observer):
+orm.On(orm.Hooks[Pedido]{
+    Created: func(ctx context.Context, p *Pedido) error { return notificar(p) },
+    Deleting: func(ctx context.Context, p *Pedido) error {
+        if p.Pago { return errors.New("pedido pago não pode ser apagado") }
+        return nil
+    },
+})
+
+orm.DeleteModel(db, &pedido) // dispara Deleting/Deleted (e respeita soft delete)
+```
+
+Os eventos disparam assim:
+
+- `Creating`/`Created`: `Create` e `CreateAll`;
+- `Updating`/`Updated`: `Save`;
+- `Deleting`/`Deleted`: `DeleteModel`.
+
+Um erro num evento "antes" cancela a operação. Escritas em massa pelo Query
+(`Update`, `Delete`, `Increment`) e `Upsert` não disparam eventos.
+
+---
+
+## 39. Storage
+
+`fw.Storage` guarda arquivos com a mesma API em disco local ou S3:
+
+```go
+disk := fw.Storage.Disk()                         // o padrão (STORAGE_DISK)
+err := storage.PutBytes(ctx, disk, "relatorios/nov.pdf", pdf)
+r, err := disk.Get(ctx, "relatorios/nov.pdf")     // io.ReadCloser; storage.ErrNotFound
+ok, err := disk.Exists(ctx, "relatorios/nov.pdf")
+lista, err := disk.List(ctx, "relatorios/")
+err = disk.Delete(ctx, "relatorios/nov.pdf")
+url := disk.URL("relatorios/nov.pdf")             // /medias/relatorios/nov.pdf
+caminho, err := storage.PutUpload(ctx, disk, "avatares", fh) // nome aleatório + extensão
+```
+
+O disco `local` usa `STORAGE_LOCAL_ROOT` (padrão `medias/`), servido em
+`/medias/`. Ele é preso à pasta (`os.Root`): `..`, caminho absoluto e
+symlink para fora são recusados. A gravação é atômica.
+
+S3 (ou compatível):
+
+```go
+ad := s3adapter.New("arquivos", "us-east-1", endpoint, accessKey, secretKey) // core/adapters/s3
+if err := ad.Init(ctx); err != nil { ... }
+if err := ad.Configure(ctx); err != nil { ... }
+fw.Storage.Register("s3", s3disk.New(ad.Value().Bucket("meu-bucket"), "https://cdn.meusite.com"))
+fw.Storage.Disk("s3").Put(ctx, "a.txt", strings.NewReader("oi"))
+```
+
+---
+
+## 40. Traduções (i18n)
+
+Arquivos JSON em `locales/<idioma>.json` (raiz) e `apps/<app>/locales/`.
+Os dos apps completam os da raiz:
+
+```json
+// locales/en.json
+{
+  "ola": "Hello, :nome!",
+  "itens": "{0} no items|{1} one item|[2,*] :count items",
+  "pedido": { "pago": "Order paid" },
+  "validation": {
+    "required": "The :field field is required.",
+    "attributes": { "email": "e-mail address" }
+  }
+}
+```
+
+```go
+i18n.T("en", "ola", "nome", "Ana")       // "Hello, Ana!"
+i18n.Choice("pt-BR", "itens", 3)         // forma simples "um item|:count itens" também vale
+i18n.TCtx(ctx, "pedido.pago")            // idioma da requisição
+```
+
+```html
+<h1>{{ t "ola" "nome" .usuario.Nome }}</h1>
+<p>{{ tc "itens" .total }}</p>
+<html lang="{{ locale }}">
+```
+
+Com traduções carregadas, o idioma da requisição vem, nesta ordem, de:
+
+1. `?lang=en` (grava o cookie `kyrux_lang`);
+2. o cookie;
+3. `Accept-Language`;
+4. `APP_LOCALE` (padrão `pt-BR`).
+
+Chave sem tradução no idioma cai no idioma padrão. Sem nenhuma tradução,
+aparece a própria chave.
+
+As mensagens da validação usam `validation.<regra>` e
+`validation.attributes.<campo>`, quando existirem.
+
+---
+
+## 41. Log
+
+`fw.Log` é um `*slog.Logger` configurado pelo `.env`, e passa a ser o logger
+padrão do `slog` e do `log`. Os `log.Printf` existentes vão para o mesmo
+destino.
+
+| Variável | Valores |
+|---|---|
+| `LOG_CHANNEL` | `stdout` (padrão), `stderr`, `single` (um arquivo), `daily` (um por dia), `stack` |
+| `LOG_STACK` | canais do stack, ex.: `stdout,daily` |
+| `LOG_LEVEL` | `debug`, `info` (padrão), `warn`, `error` |
+| `LOG_FORMAT` | `text` (padrão) ou `json` |
+| `LOG_PATH` | padrão `storage/logs/kyrux.log` (no daily vira `kyrux-2026-12-10.log`) |
+| `LOG_DAYS` | dias guardados no daily (padrão 14) |
+
+```go
+fw.Log.Info("pedido pago", "id", p.ID, "valor", p.Total)
+slog.Warn("estoque baixo", "produto", id)
+
+l := fw.Log.With("request_id", rid)
+ctx := logger.WithContext(r.Context(), l)
+logger.From(ctx).Error("falhou", "err", err) // em funções que só recebem ctx
+```
+
+---
+
+## 42. Fila: Encadeamento e Tarefas Falhas
+
+Encadeamento: cada tarefa só entra na fila quando a anterior termina sem erro.
+
+```go
+fw.Queue.Chain(
+    queue.Job{Name: "video.converter", Payload: id},
+    queue.Job{Name: "video.miniatura", Payload: id},
+    queue.Job{Name: "video.avisar", Payload: id},
+)
+```
+
+Tarefa que esgota as tentativas, expira (`SetMaxAge`) ou dá panic vai para o
+**registro de falhas**. As tarefas seguintes do encadeamento vão junto, e um
+retry continua de onde parou. O registro fica em memória ou, com
+`QUEUE_DRIVER=redis`, no Redis (compartilhado entre réplicas).
+
+Um panic no handler agora conta como erro e ganha retry, em vez de ser
+descartado.
+
+```go
+falhas, _ := fw.Queue.Failed().All()   // []queue.FailedJob (ID, Name, Payload, Error, Attempts, FailedAt)
+fw.Queue.Retry(id)
+fw.Queue.RetryAll()
+fw.Queue.Forget(id)
+fw.Queue.FlushFailed()
+```
+
+```bash
+go run main.go queue:failed
+go run main.go queue:retry <id|all>
+go run main.go queue:forget <id>
+go run main.go queue:flush
+```
+
+Os comandos `queue:*` precisam da fila Redis. Na fila em memória, as falhas
+só existem dentro do processo do servidor.
+
+---
+
+## 43. Cliente HTTP
+
+`core/httpclient` consome APIs externas:
+
+```go
+api := httpclient.New(httpclient.Options{
+    BaseURL: "https://api.exemplo.com/v1",
+    Timeout: 10 * time.Second,          // por tentativa
+    Token:   os.Getenv("EXEMPLO_TOKEN"), // Authorization: Bearer
+    Headers: map[string]string{"X-App": "loja"},
+    Retries: 2,
+})
+
+var u Usuario
+err := api.GetJSON(ctx, "/usuarios/7", &u)          // 4xx/5xx viram *httpclient.StatusError
+err = api.PostJSON(ctx, "/usuarios", novo, &u)
+
+resp, err := api.R().Query("pagina", "2").Header("X-Trace", id).Get(ctx, "/pedidos")
+if err == nil && resp.OK() { resp.JSON(&lista) }
+```
+
+Erro de rede, 429 e 5xx são repetidos com espera exponencial, respeitando
+`Retry-After`. Isso só vale em GET, HEAD, OPTIONS, PUT e DELETE; POST e
+PATCH só repetem com `RetryAll: true`, porque repetir uma cobrança pode
+cobrar duas vezes.
+
+Respostas maiores que `MaxBody` (padrão 10 MiB) dão `ErrBodyTooLarge`.
+
+Clientes nomeados vêm do `.env`:
+
+```
+HTTP_PAGAMENTOS_URL=https://api.gateway.com
+HTTP_PAGAMENTOS_TIMEOUT=10s
+HTTP_PAGAMENTOS_TOKEN=...
+HTTP_PAGAMENTOS_RETRIES=2
+```
+
+```go
+httpclient.Use("pagamentos").PostJSON(ctx, "/cobrancas", c, &resp)
+```
+
+Em testes, `httpclient.NewFake()` responde sem rede (ver seção 44).
+
+---
+
+## 44. Testes (kyruxtest)
+
+`core/kyruxtest` testa rotas sem subir servidor:
+
+```go
+func TestCriarProduto(t *testing.T) {
+    db := kyruxtest.SQLite(t)                 // banco descartável
+    kyruxtest.Table[Produto](t, db)
+
+    r := router.New()
+    r.Use(csrf.Middleware)
+    router.Include(r, loja.Rotas(db))
+
+    c := kyruxtest.NewClient(t, r)            // guarda cookies; envia o CSRF sozinho
+    c.PostForm("/produtos/", url.Values{"nome": {"Caneca"}, "preco": {"19,90"}}).
+        AssertRedirect("/produtos/")
+    c.Get("/produtos/").AssertOK().AssertSee("Caneca")
+    c.PostJSON("/api/produtos/", map[string]any{"nome": ""}).
+        AssertStatus(422).AssertJSON("errors.nome.0", "O campo Nome é obrigatório.")
+    c.WithoutCSRF().PostForm("/produtos/", nil).AssertForbidden()
+}
+```
+
+| Ajuda | Para quê |
+|---|---|
+| `kyruxtest.Boot(t, env)` | sobe o framework inteiro com um `.env` de teste (chaves geradas, cache/fila em memória); devolve `fw` |
+| `kyruxtest.SQLite(t)`, `Table[T]`, `RegisterDefault` | banco SQLite temporário |
+| `c.LoginAs(fw.Sessions, &user)` | entra como o usuário sem passar pelo login |
+| `c.Get/PostForm/PostJSON/PutJSON/PatchJSON/Delete/Upload` | requisições |
+| `AssertStatus/OK/Created/NotFound/Forbidden/Unauthorized/Redirect` | status |
+| `AssertSee/DontSee/Header/JSON("a.0.b", v)` e `JSON(&v)` | conteúdo |
+
+Junto com `factory` (seção 37) e `httpclient.NewFake()` (seção 43), cobre a
+maior parte dos testes de app:
+
+```go
+fake := httpclient.NewFake().On("POST /cobrancas", 201, `{"id":"c1"}`)
+httpclient.Register("pagamentos", httpclient.New(httpclient.Options{BaseURL: "http://gw", Transport: fake}))
+// ... chama a rota ...
+fake.Requests() // o que foi enviado
+```
 
 ---
 
@@ -3454,6 +4432,14 @@ ctx.Query("q")                 // string
 ctx.QueryDefault("order","asc")// string com fallback
 ctx.QueryInt("page", 1)        // int com fallback
 ctx.QueryAll("tag")            // []string
+
+// Formulário, JSON e upload (seção 32)
+ctx.Form("nome") / ctx.FormDefault("k", "v") / ctx.FormAll("tags")
+ctx.Input("nome")              // JSON → formulário → query
+ctx.Has("nome")
+ctx.Bind(&dst)                 // error (*router.FieldErrors por campo)
+ctx.Validate(&dst)             // validation.Errors (nil = ok)
+ctx.File("foto") / ctx.Files("fotos") / ctx.SaveFile(fh, dst)
 
 // Respostas
 ctx.JSON(status, v)

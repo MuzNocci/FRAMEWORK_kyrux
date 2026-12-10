@@ -47,6 +47,10 @@ func runBenchmark() error {
 			[]string{"test", "./core/router/benchmark/", "-bench=^Benchmark(Route|Middleware|Parallel)", "-benchmem", "-benchtime=3s", "-run=^$"},
 		},
 		{
+			"LAYER 2 — Rota realista (ORM + SQLite + template)",
+			[]string{"test", "./core/router/benchmark/", "-bench=^BenchmarkRealistic", "-benchmem", "-benchtime=3s", "-run=^$"},
+		},
+		{
 			"LAYER 2 — Regressão automática",
 			[]string{"test", "./core/router/benchmark/", "-run", "TestRegressionCheck", "-v", "-count=1"},
 		},

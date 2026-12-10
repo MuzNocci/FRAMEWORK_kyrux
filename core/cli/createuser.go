@@ -47,6 +47,11 @@ func createUserCLI(isAdmin, isStaff bool) error {
 	defer db.Close()
 
 	crypton.SetPepper(environment.Get("PASSWORD_PEPPER"))
+	if spec := environment.Get("PASSWORD_PEPPERS"); spec != "" {
+		if err := crypton.SetPeppers(spec); err != nil {
+			return err
+		}
+	}
 
 	if err := auth.SetLoginField(environment.Get("AUTH_LOGIN_FIELD")); err != nil {
 		return err

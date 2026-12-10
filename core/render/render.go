@@ -21,20 +21,14 @@ import (
 
 var templateFuncs = template.FuncMap{
 	"url": router.Resolve,
+	// statics monta a URL de um estático com ?v=<hash do conteúdo> — o
+	// arquivo pode ficar em cache "immutable" no navegador/CDN e um deploy
+	// que muda o conteúdo muda a URL (ver staticURL).
 	"statics": func(parts ...string) string {
 		if len(parts) == 0 {
 			return "/statics"
 		}
-		// Use strings.Builder to avoid allocations in path joining
-		var sb strings.Builder
-		sb.WriteString("/statics")
-		for _, part := range parts {
-			if part != "" {
-				sb.WriteString("/")
-				sb.WriteString(part)
-			}
-		}
-		return sb.String()
+		return staticURL(parts...)
 	},
 }
 

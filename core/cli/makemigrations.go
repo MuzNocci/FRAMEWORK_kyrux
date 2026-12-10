@@ -33,27 +33,13 @@ func runMakeMigrations() error {
 	_ = environment.Load(".env")
 	driver := environment.GetOr("DB_DRIVER", "postgres")
 
-	appFiles, err := filepath.Glob(filepath.Join("apps", "*", "models", "*.go"))
+	// apps/*/models, core/security/auth (User) e core/admin (HistoryLog):
+	// models do framework precisam de tabela sem o dev declarar nada.
+	// *_test.go fica de fora — fixtures não viram tabela.
+	files, err := modelFiles()
 	if err != nil {
-		return fmt.Errorf("listar models de apps: %w", err)
+		return err
 	}
-	authFiles, err := filepath.Glob(filepath.Join("core", "security", "auth", "*.go"))
-	if err != nil {
-		return fmt.Errorf("listar models de core/security/auth: %w", err)
-	}
-	// core/admin também é escaneado — o histórico de alterações
-	// (admin.HistoryLog) é um model do próprio framework, igual a auth.User:
-	// precisa de tabela em qualquer banco real, sem o dev declarar nada.
-	adminFiles, err := filepath.Glob(filepath.Join("core", "admin", "*.go"))
-	if err != nil {
-		return fmt.Errorf("listar models de core/admin: %w", err)
-	}
-	files := append(appFiles, authFiles...)
-	files = append(files, adminFiles...)
-	// *_test.go nunca é model de verdade — sem isso, structs kyrux:"pk" de
-	// fixtures de teste (definidas direto em core/admin, core/security/auth)
-	// virariam tabela na migration gerada.
-	files = excludeTestFiles(files)
 
 	schema, err := migSchemaInDir("database/migrations")
 	if err != nil {
@@ -62,6 +48,7 @@ func runMakeMigrations() error {
 
 	var pending []migModel
 	var alters []migAlter
+	seenTable := map[string]bool{}
 	for _, f := range files {
 		models, err := migParseFile(f)
 		if err != nil {
@@ -69,6 +56,10 @@ func runMakeMigrations() error {
 			continue
 		}
 		for _, m := range models {
+			if seenTable[m.Table] {
+				continue // pivô declarada nos dois lados (Post.Tags e Tag.Posts)
+			}
+			seenTable[m.Table] = true
 			cols, exists := schema[m.Table]
 			if !exists {
 				pending = append(pending, m)
@@ -166,12 +157,54 @@ type migField struct {
 	Unique  bool
 	FK      string // kyrux:"fk:tabela" → REFERENCES tabela(id) + índice
 	FTS     bool   // kyrux:"fts" → índice/tabela de busca full-text
+	Encrypt bool   // kyrux:"encrypt" → usado pelo rotatekeys
 }
 
 type migModel struct {
 	Name   string
 	Table  string
 	Fields []migField
+	// ExtraUp/ExtraDown: SQL a mais (ex: índice único composto da pivô).
+	ExtraUp   []string
+	ExtraDown []string
+}
+
+// migRelTag reporta se a tag kyrux declara relação (rel:, m2m:, morph:) —
+// esses campos não são colunas.
+func migRelTag(tag string) (kind, spec string) {
+	for _, part := range strings.Split(tag, ",") {
+		part = strings.TrimSpace(part)
+		for _, k := range []string{"rel:", "m2m:", "morph:"} {
+			if v, ok := strings.CutPrefix(part, k); ok {
+				return k, v
+			}
+		}
+	}
+	return "", ""
+}
+
+// migPivotModel monta a tabela pivô de kyrux:"m2m:<pivô>[:<local>:<estrangeira>]"
+// declarado no model owner (tabela ownerTable) para o tipo elemType.
+func migPivotModel(owner, ownerTable, elemType, spec string) migModel {
+	parts := strings.Split(spec, ":")
+	local := migToSnake(owner) + "_id"
+	foreign := migToSnake(elemType) + "_id"
+	if len(parts) == 3 {
+		local, foreign = parts[1], parts[2]
+	}
+	pivot := parts[0]
+	idx := pivot + "_" + local + "_" + foreign + "_uidx"
+	return migModel{
+		Name:  pivot,
+		Table: pivot,
+		Fields: []migField{
+			{Column: "id", GoType: "int64", IsPK: true, NotNull: true},
+			{Column: local, GoType: "int64", NotNull: true, FK: ownerTable},
+			{Column: foreign, GoType: "int64", NotNull: true, FK: migPluralSnake(elemType)},
+		},
+		ExtraUp:   []string{fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s, %s);", idx, pivot, local, foreign)},
+		ExtraDown: []string{fmt.Sprintf("DROP INDEX IF EXISTS %s;", idx)},
+	}
 }
 
 // ── parsing de arquivos Go via AST ────────────────────────────────────────────
@@ -200,6 +233,7 @@ func migParseFile(path string) ([]migModel, error) {
 		}
 
 		hasPK := false
+		var pivots []migModel
 		for _, astField := range st.Fields.List {
 			if len(astField.Names) == 0 {
 				continue // campo embutido
@@ -215,6 +249,17 @@ func migParseFile(path string) ([]migModel, error) {
 			if astField.Tag != nil {
 				kyruxTag = migExtractTag(strings.Trim(astField.Tag.Value, "`"), "kyrux")
 			}
+			if kind, spec := migRelTag(kyruxTag); kind != "" {
+				if kind == "m2m:" {
+					elem := goType
+					if i := strings.LastIndex(elem, "."); i >= 0 {
+						elem = elem[i+1:]
+					}
+					elem = strings.TrimPrefix(elem, "[]")
+					pivots = append(pivots, migPivotModel(m.Name, m.Table, elem, spec))
+				}
+				continue // relação não é coluna
+			}
 
 			for _, ident := range astField.Names {
 				fd := migBuildField(ident.Name, goType, kyruxTag, !isPtr)
@@ -227,6 +272,7 @@ func migParseFile(path string) ([]migModel, error) {
 
 		if hasPK {
 			models = append(models, m)
+			models = append(models, pivots...)
 		}
 		return true
 	})
@@ -248,6 +294,8 @@ func migBuildField(name, goType, kyruxTag string, notNull bool) migField {
 			fd.Unique = true
 		case part == "fts":
 			fd.FTS = true
+		case part == "encrypt":
+			fd.Encrypt = true
 		case strings.HasPrefix(part, "column:"):
 			fd.Column = strings.TrimPrefix(part, "column:")
 		case strings.HasPrefix(part, "size:"):
@@ -299,6 +347,9 @@ func migGenerateSQL(models []migModel, alters []migAlter, driver string) string 
 				sb.WriteString(migFTSUpSQL(m.Table, migPKColumn(m), f, driver))
 			}
 		}
+		for _, x := range m.ExtraUp {
+			sb.WriteString("\n" + x + "\n")
+		}
 	}
 
 	// Colunas novas em tabelas existentes (autodetectadas).
@@ -346,6 +397,9 @@ func migGenerateSQL(models []migModel, alters []migAlter, driver string) string 
 	}
 	for i := len(models) - 1; i >= 0; i-- {
 		m := models[i]
+		for _, x := range m.ExtraDown {
+			sb.WriteString(x + "\n")
+		}
 		for _, f := range m.Fields {
 			if f.FTS {
 				sb.WriteString(migFTSDownSQL(m.Table, f, driver))

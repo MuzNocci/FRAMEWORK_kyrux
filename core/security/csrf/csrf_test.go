@@ -211,3 +211,28 @@ func TestFalhaUsaPaginaDoProjeto(t *testing.T) {
 		t.Fatalf("com página: status %d, corpo %q", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCrossOriginRecusadoMesmoComToken(t *testing.T) {
+	SetSecret("segredo-de-teste-com-mais-de-32-caracteres")
+	raw := "abc123"
+	req := httptest.NewRequest("POST", "http://site.com/form", strings.NewReader(fieldName+"="+sign(raw)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.AddCookie(&http.Cookie{Name: cookieName(), Value: raw})
+	rec := httptest.NewRecorder()
+	called := false
+	Middleware(func(*router.Context) { called = true })(&router.Context{Writer: rec, Request: req})
+	if called || rec.Code != http.StatusForbidden {
+		t.Fatalf("POST cross-site deveria ser recusado: status %d, handler chamado=%v", rec.Code, called)
+	}
+
+	req2 := httptest.NewRequest("POST", "http://site.com/form", strings.NewReader(fieldName+"="+sign(raw)))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2.Header.Set("Sec-Fetch-Site", "same-origin")
+	req2.AddCookie(&http.Cookie{Name: cookieName(), Value: raw})
+	called = false
+	Middleware(func(*router.Context) { called = true })(&router.Context{Writer: httptest.NewRecorder(), Request: req2})
+	if !called {
+		t.Fatal("POST same-origin com token válido deveria passar")
+	}
+}

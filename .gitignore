@@ -19,10 +19,10 @@
 !/core/air/apps/.gitkeep
 /apps/*
 !/apps/.gitkeep
-# meta é o único app que o framework em si traz pronto (robots.txt/
-# sitemap.xml/security.txt) — todo o resto de /apps é específico de cada
-# projeto clonado a partir deste template, por isso continua ignorado.
-!/apps/meta
+# test é o único app que o framework em si traz pronto (página inicial e
+# páginas de erro) — todo o resto de /apps é específico de cada projeto
+# clonado a partir deste template, por isso continua ignorado.
+!/apps/test
 *.exe
 *.exe~
 *.dll
@@ -56,6 +56,9 @@ Thumbs.db
 /medias/*
 !/medias/.gitkeep
 
+# Logs em arquivo (LOG_CHANNEL=single/daily)
+/storage/logs/
+
 # Database — migrations locais e o SQLite de fallback do admin
 # (database/kyrux.sqlite3, criado automaticamente só em development quando
 # ADMIN_ENABLED=true e nenhum banco está configurado)
@@ -68,3 +71,6 @@ Thumbs.db
 # Notas internas de benchmark — comparativo pontual, não é documentação
 # oficial do sistema (essa fica em README.md/USE.md)
 /BENCHMARK.md
+
+# Workflows do GitHub — não versionados
+/.github/

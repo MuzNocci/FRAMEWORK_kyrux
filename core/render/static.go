@@ -83,8 +83,8 @@ func MediaHandler(dir string) http.Handler {
 	})
 }
 
-// Cache longo ("immutable") só para endereços com versão (?v=<hash>, quando o
-// projeto versiona os estáticos): o conteúdo daquele endereço nunca muda.
+// Cache longo ("immutable") só para endereços com versão (?v=<hash>, que o
+// {{ statics }} acrescenta sozinho): o conteúdo daquele endereço nunca muda.
 // Sem versão (ex: ícones citados por manifesto antigo ou service worker), o
 // arquivo pode ser trocado no próximo deploy; cache de 1 hora, para o
 // navegador e a CDN não guardarem a versão velha por um ano.
@@ -97,6 +97,11 @@ func MultiStaticHandler(appsDir string) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
+		// Em produção, CSS/JS/SVG/... vão comprimidos: o .gz pronto do disco
+		// ou uma versão comprimida uma vez e guardada em memória.
+		if !isDebug() && serveGzipped(w, r, appsDir, r.URL.Path) {
+			return
 		}
 		fs.ServeHTTP(w, r)
 	})

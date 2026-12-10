@@ -51,6 +51,35 @@ type dashData struct {
 	Cache      cacheInfo
 	Queue      queueInfo
 	Routes     []kyerrors.RouteEntry
+	Slowest    []queryRow
+	Recent     []queryRow
+	N1         []n1Row
+}
+
+type queryRow struct {
+	SQL      string
+	Duration string
+	Err      string
+	At       string
+}
+
+type n1Row struct {
+	Method string
+	Path   string
+	SQL    string
+	Count  int
+	At     string
+}
+
+func toQueryRows(qs []database.QueryRecord, n int) []queryRow {
+	if len(qs) > n {
+		qs = qs[:n]
+	}
+	out := make([]queryRow, len(qs))
+	for i, q := range qs {
+		out[i] = queryRow{SQL: q.SQL, Duration: q.Duration.Round(time.Microsecond).String(), Err: q.Err, At: q.At.Format("15:04:05")}
+	}
+	return out
 }
 
 func Handler(appName, version, env, addr string, workers int, routesFn func() []kyerrors.RouteEntry, dbm *database.Manager, c *cache.Cache, q *queue.Queue) router.HandlerFunc {
@@ -91,6 +120,11 @@ func Handler(appName, version, env, addr string, workers int, routesFn func() []
 			Cache:      ci,
 			Queue:      qi,
 			Routes:     routesFn(),
+			Slowest:    toQueryRows(database.SlowestQueries(10), 10),
+			Recent:     toQueryRows(database.RecentQueries(), 30),
+		}
+		for _, a := range database.N1Alerts() {
+			d.N1 = append(d.N1, n1Row{Method: a.Method, Path: a.Path, SQL: a.SQL, Count: a.Count, At: a.At.Format("15:04:05")})
 		}
 
 		var buf bytes.Buffer

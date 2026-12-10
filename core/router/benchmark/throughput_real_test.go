@@ -32,11 +32,16 @@ package benchmark_test
 // testParamByName e testParamByType. Ajuste esses mapas se alguma rota
 // precisar de um ID ou slug específico que exista no banco.
 //
+// Banco: o do .env do projeto (ou o de KYRUX_BENCH_DSN), já migrado — ver
+// prepareBenchEnv.
+//
 // Uso:
 //
 //	go test ./core/router/benchmark/ -run TestThroughputReal -v -count=1
+//	KYRUX_BENCH_DSN=postgres://u:s@host:5432/x go test ./core/router/benchmark/ -run TestThroughputReal -v
 
 import (
+	"database/sql"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +49,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/pprof"
@@ -69,6 +75,14 @@ import (
 // Tem prioridade sobre testParamByType.
 var testParamByName = map[string]string{
 	// Exemplo: "id": "1", "slug": "meu-post"
+	"code": "404", // /test/errors/<code>/ — só aceita 400–599
+}
+
+// testExpectStatus lista as rotas cuja resposta certa NÃO é 200 — as demais
+// contam qualquer status ≠ 200 como erro. A pré-visualização das páginas de
+// erro (app test) responde com o próprio código, como a página real faria.
+var testExpectStatus = map[string]int{
+	"/test/errors/<code>/": http.StatusNotFound,
 }
 
 // testParamByType substitui parâmetros pelo tipo detectado.
@@ -96,6 +110,105 @@ func resolveTestURL(path string) string {
 		}
 		return "1"
 	})
+}
+
+// ── banco do benchmark ───────────────────────────────────────────────────
+//
+// O teste usa o banco configurado no .env do projeto (o mesmo que a
+// aplicação usa), já migrado com "go run main.go migrate". O seed cria a
+// tabela throughputBenchTable e um usuário staff próprio, e remove os dois
+// ao final — nada do que já existe no banco é alterado.
+//
+// KYRUX_BENCH_DSN (opcional) aponta o teste para outro Postgres sem mexer
+// no .env. Se o banco não responder (servidor fora, banco inexistente), o
+// teste mede as rotas sem banco e avisa no log, em vez de travar o bootstrap.
+
+// prepareBenchEnv devolve o .env a usar no bootstrap: o do projeto, quando o
+// banco dele responde; senão um .env temporário com o banco ajustado.
+func prepareBenchEnv(t *testing.T) string {
+	t.Helper()
+	const projectEnv = "../../../.env"
+	raw, _ := os.ReadFile(projectEnv)
+	lines := strings.Split(string(raw), "\n")
+
+	override := os.Getenv("KYRUX_BENCH_DSN")
+	dsn, driver, enabled := override, "postgres", true
+	if override == "" {
+		for _, line := range lines {
+			key, val, _ := strings.Cut(strings.TrimSpace(line), "=")
+			val = strings.Trim(val, `"'`)
+			switch key {
+			case "DB_DSN":
+				if dsn == "" {
+					dsn = val
+				}
+			case "DB_DRIVER":
+				driver = val
+			case "DB_ENABLED":
+				enabled = val == "true"
+			}
+		}
+	}
+
+	err := checkBenchDatabase(driver, dsn)
+	if err == nil && override == "" && enabled {
+		t.Logf("benchmark usando o banco do .env do projeto")
+		return projectEnv
+	}
+
+	// .env temporário: o do projeto sem os blocos de banco + um bloco novo.
+	var kept []string
+	for _, line := range lines {
+		key, _, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "DB_NAME", "DB_ENABLED", "DB_DRIVER", "DB_DSN", "DB_READ_DSN":
+			continue
+		}
+		kept = append(kept, line)
+	}
+	block := []string{"", "DB_NAME=bench", "DB_ENABLED=false"}
+	switch {
+	case err != nil:
+		t.Logf("banco indisponível (%v) — rotas medidas sem banco", err)
+	case !enabled:
+		t.Log("DB_ENABLED=false no .env — rotas medidas sem banco")
+	default:
+		t.Log("benchmark usando o banco de KYRUX_BENCH_DSN")
+		block = []string{"", "DB_NAME=bench", "DB_ENABLED=true", "DB_DRIVER=" + driver, "DB_DSN=" + dsn}
+	}
+
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte(strings.Join(append(kept, block...), "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("escrever .env do benchmark: %v", err)
+	}
+	return path
+}
+
+// checkBenchDatabase confere que o banco responde e já tem as tabelas do
+// framework (migrations aplicadas).
+func checkBenchDatabase(driver, dsn string) error {
+	if driver != "postgres" && driver != "pgx" {
+		return fmt.Errorf("driver %q — o benchmark de rotas reais usa Postgres", driver)
+	}
+	if dsn == "" {
+		return fmt.Errorf("DB_DSN não definido")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.Ping(); err != nil {
+		return err
+	}
+	var ok bool
+	if err := db.QueryRow("SELECT to_regclass('users') IS NOT NULL").Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("tabela users não existe — rode \"go run main.go migrate\"")
+	}
+	return nil
 }
 
 // ── model real de benchmark pro admin ────────────────────────────────────
@@ -260,7 +373,7 @@ func TestThroughputReal(t *testing.T) {
 	// nesse momento; depois disso, registrar não teria efeito nas rotas.
 	registerThroughputBenchModel()
 
-	fw, err := bootstrap.Init("../../../.env")
+	fw, err := bootstrap.Init(prepareBenchEnv(t))
 	if err != nil {
 		t.Fatalf("bootstrap.Init: %v", err)
 	}
@@ -319,6 +432,7 @@ func TestThroughputReal(t *testing.T) {
 		pattern   string
 		url       string
 		protected bool // true = exige sessão staff/admin (requireStaff)
+		expect    int  // status esperado (padrão 200)
 	}
 
 	var scenarios []scenario
@@ -327,10 +441,15 @@ func TestThroughputReal(t *testing.T) {
 			continue
 		}
 		protected := strings.HasPrefix(r.Path, "/admin/") && r.Path != "/admin/login/"
+		expect := http.StatusOK
+		if code, ok := testExpectStatus[r.Path]; ok {
+			expect = code
+		}
 		scenarios = append(scenarios, scenario{
 			pattern:   r.Path,
 			url:       resolveTestURL(r.Path),
 			protected: protected,
+			expect:    expect,
 		})
 	}
 
@@ -452,7 +571,7 @@ func TestThroughputReal(t *testing.T) {
 					}
 					io.Copy(io.Discard, resp.Body) //nolint:errcheck
 					resp.Body.Close()
-					if resp.StatusCode == http.StatusOK {
+					if resp.StatusCode == sc.expect {
 						total.Add(1)
 					} else {
 						errs.Add(1)

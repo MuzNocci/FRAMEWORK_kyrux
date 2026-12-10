@@ -9,6 +9,7 @@ import (
 	"kyrux/core/environment"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -124,6 +125,26 @@ var catalog = map[int][2]string{
 	502: {"Gateway inválido", "O servidor recebeu uma resposta inválida do serviço de origem."},
 	503: {"Serviço indisponível", "O servidor está temporariamente fora do ar."},
 	504: {"Timeout de gateway", "O servidor de origem demorou demais para responder."},
+}
+
+// Info devolve o título e a mensagem padrão do código HTTP — os mesmos da
+// página de erro do framework. Serve para páginas de erro do projeto
+// (errors.Set) mostrarem os textos sem duplicar o catálogo.
+func Info(code int) (title, message string) {
+	if defs, ok := catalog[code]; ok {
+		return defs[0], defs[1]
+	}
+	return http.StatusText(code), "Ocorreu um erro inesperado."
+}
+
+// Codes lista, em ordem crescente, os códigos HTTP com texto no catálogo.
+func Codes() []int {
+	codes := make([]int, 0, len(catalog))
+	for c := range catalog {
+		codes = append(codes, c)
+	}
+	sort.Ints(codes)
+	return codes
 }
 
 var (

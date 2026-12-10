@@ -43,6 +43,12 @@ var staffCheckTTL = 5 * time.Second
 
 // staffCheck é o que fica cacheado na sessão — só o suficiente pra
 // reconstruir o que requireStaff/base precisam sem tocar o banco de novo.
+func init() {
+	// O staffCheck vai para a sessão; no backend Redis ela é serializada
+	// com gob, que precisa conhecer o tipo.
+	session.RegisterType(&staffCheck{})
+}
+
 type staffCheck struct {
 	UserID    int64
 	Username  string

@@ -78,11 +78,10 @@ func TestSetPasswordNaoEhReHasheado(t *testing.T) {
 		t.Error("CheckPassword deveria validar a senha definida via SetPassword")
 	}
 
-	// Update reenviando o MESMO hash (ex: um form de edição que não altera a
-	// senha, mas ainda assim reenvia o valor atual) não deve gerar um
-	// segundo hash em cima do primeiro.
+	// Update reenviando o MESMO hash marcado como crypton.Hashed não deve
+	// gerar um segundo hash em cima do primeiro.
 	if err := orm.FromDB[User](db).Where("id = ?", u.ID).Update(map[string]any{
-		"password": got.Password,
+		"password": crypton.Hashed(got.Password),
 	}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -95,5 +94,20 @@ func TestSetPasswordNaoEhReHasheado(t *testing.T) {
 	}
 	if !again.CheckPassword("minhasenha123") {
 		t.Error("senha deveria continuar válida após o Update com o mesmo hash")
+	}
+
+	// Uma string comum que imita um hash (ex: valor de formulário) é tratada
+	// como senha: recebe hash, e o hash imitado nunca vira o hash da conta.
+	if err := orm.FromDB[User](db).Where("id = ?", u.ID).Update(map[string]any{
+		"password": got.Password,
+	}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	third, err := orm.FromDB[User](db).Where("id = ?", u.ID).First()
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if third.Password == got.Password {
+		t.Error("string com formato de hash num Update deveria receber hash, não ser gravada como está")
 	}
 }

@@ -53,6 +53,10 @@ main{flex:1;padding:1.75rem 2rem;max-width:1060px;width:100%;margin:0 auto;displ
 
 /* routes */
 .routes{max-height:360px;overflow-y:auto}
+.query-row{display:flex;flex-direction:column;gap:.2rem;padding:.45rem .9rem;border-bottom:1px solid var(--border)}
+.q-meta{font-size:.68rem;color:var(--muted)}
+.q-sql{font-family:"SF Mono","Fira Code","Consolas",monospace;font-size:.72rem;color:var(--text);white-space:pre-wrap;word-break:break-all}
+.q-err{color:#f85149}
 .route-row{display:grid;grid-template-columns:58px 1fr;align-items:center;gap:.6rem;padding:.38rem .9rem;border-bottom:1px solid var(--border);font-family:"SF Mono","Fira Code","Consolas",monospace;font-size:.73rem}
 .route-row:last-child{border-bottom:none}
 .method{font-weight:700;font-size:.68rem}
@@ -160,6 +164,63 @@ footer a:hover{text-decoration:underline}
       <div class="info-row"><span class="info-key"><span class="s-dot s-offline"></span>QUEUE_ENABLED</span><span class="info-val">false</span></div>
       {{end}}
     </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="label">Possíveis N+1</span>
+      <span class="count">{{len .N1}}</span>
+    </div>
+    {{if .N1}}
+    <div class="routes">
+      {{range .N1}}
+      <div class="query-row">
+        <span class="q-meta">{{.At}} &middot; {{.Method}} {{.Path}} &middot; <b>{{.Count}}×</b></span>
+        <code class="q-sql">{{.SQL}}</code>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty">nenhuma query repetida 5+ vezes numa requisição (só aparecem queries feitas com .Ctx(ctx.Request.Context()))</div>
+    {{end}}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="label">Queries mais lentas</span>
+      <span class="count">{{len .Slowest}}</span>
+    </div>
+    {{if .Slowest}}
+    <div class="routes">
+      {{range .Slowest}}
+      <div class="query-row">
+        <span class="q-meta">{{.At}} &middot; <b>{{.Duration}}</b>{{if .Err}} &middot; <span class="q-err">{{.Err}}</span>{{end}}</span>
+        <code class="q-sql">{{.SQL}}</code>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty">nenhuma query registrada ainda</div>
+    {{end}}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="label">Últimas queries</span>
+      <span class="count">{{len .Recent}}</span>
+    </div>
+    {{if .Recent}}
+    <div class="routes">
+      {{range .Recent}}
+      <div class="query-row">
+        <span class="q-meta">{{.At}} &middot; {{.Duration}}{{if .Err}} &middot; <span class="q-err">{{.Err}}</span>{{end}}</span>
+        <code class="q-sql">{{.SQL}}</code>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty">nenhuma query registrada ainda</div>
+    {{end}}
   </div>
 
   <div class="panel">

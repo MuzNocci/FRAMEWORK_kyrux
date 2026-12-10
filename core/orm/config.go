@@ -39,6 +39,15 @@ func LoadDatabases(configs []settings.DatabaseSettings) *database.Manager {
 			panic(fmt.Sprintf("orm: database '%s': %v", cfg.Name, err))
 		}
 
+		if cfg.ReadDSN != "" {
+			rdb, err := database.Open(cfg.Driver, cfg.ReadDSN)
+			if err != nil {
+				panic(fmt.Sprintf("orm: database '%s': réplica de leitura (DB_READ_DSN): %v", cfg.Name, err))
+			}
+			db.Read = rdb
+			log.Printf("orm: database '%s': réplica de leitura conectada\n", cfg.Name)
+		}
+
 		Register(cfg.Name, db)
 		mgr.AddDB(cfg.Name, db)
 		opened++

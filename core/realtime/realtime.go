@@ -30,6 +30,12 @@ func (h *Hub) sendDOM(key, target, html, action string) {
 		log.Printf("realtime: marshal error: %v", err)
 		return
 	}
+	h.deliver(key, data)
+	h.relayOut(key, data)
+}
+
+// deliver entrega a mensagem aos clientes conectados NESTE processo.
+func (h *Hub) deliver(key string, data []byte) {
 	h.mu.RLock()
 	for _, c := range h.clients {
 		if key != "" && c.key != key {
@@ -100,6 +106,7 @@ type Hub struct {
 	clients        map[string]*Client
 	bus            *events.Bus
 	allowedOrigins []string
+	relay          *redisRelay // nil: só clientes deste processo
 }
 
 func NewHub(bus *events.Bus) *Hub {

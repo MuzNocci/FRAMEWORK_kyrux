@@ -2,7 +2,9 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	smtpadapter "kyrux/core/adapters/smtp"
 	"kyrux/core/admin"
 	"kyrux/core/bootstrap/assets"
@@ -14,19 +16,27 @@ import (
 	kyerrors "kyrux/core/errors"
 	"kyrux/core/events"
 	"kyrux/core/hotreload"
+	"kyrux/core/i18n"
+	"kyrux/core/logger"
 	"kyrux/core/mail"
 	"kyrux/core/orm"
 	"kyrux/core/queue"
 	"kyrux/core/realtime"
 	"kyrux/core/render"
 	"kyrux/core/router"
+	"kyrux/core/schedule"
 	"kyrux/core/security/auth"
+	"kyrux/core/security/authz"
+	"kyrux/core/security/captcha"
 	"kyrux/core/security/crypton"
 	"kyrux/core/security/csrf"
 	secmiddleware "kyrux/core/security/middleware"
 	"kyrux/core/security/session"
 	"kyrux/core/settings"
+	"kyrux/core/storage"
+	"kyrux/core/validation"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -34,8 +44,11 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 type Framework struct {
@@ -65,6 +78,22 @@ type Framework struct {
 	// afeta o que é gravado no banco (colunas TIMESTAMPTZ guardam o
 	// instante absoluto, fuso-independente).
 	Timezone *time.Location
+
+	// Log é o logger configurado por LOG_CHANNEL/LOG_LEVEL/LOG_FORMAT (ver
+	// core/logger) — também instalado como padrão de slog e de log.
+	Log *slog.Logger
+
+	// Schedule recebe as tarefas agendadas dos apps (fw.Schedule.DailyAt…).
+	// Começa a rodar em Run; com SESSION_DRIVER=redis, OnOneServer usa o
+	// Redis para que só uma réplica execute cada horário.
+	Schedule *schedule.Scheduler
+
+	// Storage tem o disco "local" (STORAGE_LOCAL_ROOT, padrão medias/) —
+	// registre outros (S3: core/storage/s3disk) com fw.Storage.Register.
+	Storage *storage.Manager
+
+	logCloser io.Closer
+	closeOnce sync.Once
 }
 
 func Init(envPath string) (*Framework, error) {
@@ -74,8 +103,30 @@ func Init(envPath string) (*Framework, error) {
 
 	cfg := settings.Load()
 
+	lg, logCloser, err := logger.Setup(logger.Config{
+		Channel: cfg.Log.Channel, Stack: cfg.Log.Stack, Level: cfg.Log.Level,
+		Format: cfg.Log.Format, Path: cfg.Log.Path, Days: cfg.Log.Days,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: %w", err)
+	}
+
 	crypton.SetPepper(cfg.Security.Pepper)
+	if cfg.Security.Peppers != "" {
+		if err := crypton.SetPeppers(cfg.Security.Peppers); err != nil {
+			return nil, fmt.Errorf("bootstrap: %w", err)
+		}
+	}
 	crypton.SetEncryptionKey(cfg.Security.EncryptionKey)
+	if cfg.Security.EncryptionKeys != "" {
+		if err := crypton.SetEncryptionKeys(cfg.Security.EncryptionKeys); err != nil {
+			return nil, fmt.Errorf("bootstrap: %w", err)
+		}
+	}
+	// Uma chave por finalidade, todas derivadas de SECRET_KEY: o captcha não
+	// usa a mesma chave dos tokens, do CSRF ou das URLs assinadas.
+	captcha.SetSecret(crypton.DeriveKey(cfg.Security.SecretKey, "captcha"))
+	database.SetQueryRecording(cfg.App.Debug)
 	render.SetDebug(cfg.App.Debug)
 	kyerrors.SetDebug(cfg.App.Debug)
 	kyerrors.SetApp(cfg.App.Name, cfg.App.Version)
@@ -95,6 +146,22 @@ func Init(envPath string) (*Framework, error) {
 	}
 	admin.SetTimezone(tz)
 
+	// Traduções: locales/<idioma>.json e apps/*/locales/ (ver core/i18n).
+	i18n.SetDefault(cfg.App.Locale)
+	if err := i18n.Load(".", "apps"); err != nil {
+		log.Printf("bootstrap: i18n: %v\n", err)
+	}
+	i18n.InstallTemplateFuncs()
+	validation.SetTranslator(func(lang, key string) (string, bool) {
+		if lang == "" {
+			lang = i18n.Default()
+		}
+		if !i18n.Has(lang, key) {
+			return "", false
+		}
+		return i18n.T(lang, key), true
+	})
+
 	if !cfg.App.Debug {
 		if cfg.Security.SecretKey == "change-me" {
 			log.Fatal("bootstrap: SECRET_KEY não definida — defina uma chave forte no .env antes de rodar em produção")
@@ -102,14 +169,14 @@ func Init(envPath string) (*Framework, error) {
 		if len(cfg.Security.SecretKey) < 32 {
 			log.Fatal("bootstrap: SECRET_KEY muito curta — use no mínimo 32 caracteres em produção")
 		}
-		if cfg.Security.Pepper == "" || cfg.Security.Pepper == "your-strong-random-pepper-here" {
+		if (cfg.Security.Pepper == "" && cfg.Security.Peppers == "") || cfg.Security.Pepper == "your-strong-random-pepper-here" {
 			log.Fatal("bootstrap: PASSWORD_PEPPER não definida — defina um pepper forte no .env antes de rodar em produção")
 		}
 		// FIELD_ENCRYPTION_KEY é opcional (nem todo app usa kyrux:"encrypt"),
 		// mas se ausente a criptografia fica desativada — avise, não derive
 		// silenciosamente uma chave de string vazia (segredo público).
 		if !crypton.HasEncryptionKey() {
-			log.Println("bootstrap: AVISO — FIELD_ENCRYPTION_KEY não definida; campos kyrux:\"encrypt\" falharão ao gravar. Defina no .env se usar criptografia de campos.")
+			log.Println("bootstrap: AVISO — FIELD_ENCRYPTION_KEY/FIELD_ENCRYPTION_KEYS não definida; campos kyrux:\"encrypt\" falharão ao gravar. Defina no .env se usar criptografia de campos.")
 		} else if cfg.Security.EncryptionKey == "your-base64-32-byte-key-here" {
 			log.Fatal("bootstrap: FIELD_ENCRYPTION_KEY ainda é o valor de exemplo — gere uma chave forte (openssl rand -base64 32) antes de rodar em produção")
 		}
@@ -122,20 +189,58 @@ func Init(envPath string) (*Framework, error) {
 	render.RegisterAppFuncs(cfg.App.Name, cfg.App.Version, cfg.App.Env, addr)
 	csrf.RegisterFuncs()
 
-	bus := events.NewBus()
+	bus := events.NewBusWithWorkers(cfg.Events.Workers, cfg.Events.Queue)
 	hub := realtime.NewHub(bus)
 	hub.SetAllowedOrigins(cfg.Security.AllowedHost)
+	if cfg.Realtime.Driver == "redis" {
+		rdb := redis.NewClient(&redis.Options{Addr: cfg.Realtime.Addr, Password: cfg.Realtime.Password})
+		if err := hub.EnableRedis(rdb, cfg.Realtime.Channel); err != nil {
+			log.Printf("bootstrap: REALTIME_DRIVER=redis mas falha ao conectar em %s: %v — Realtime só entrega a clientes desta réplica\n", cfg.Realtime.Addr, err)
+			rdb.Close()
+		} else {
+			log.Printf("bootstrap: realtime entre réplicas via redis @ %s\n", cfg.Realtime.Addr)
+		}
+	}
 	r := router.New()
 	kyerrors.SetRouteListFunc(r.Routes)
 	r.Use(secmiddleware.Recovery())
+	if cfg.App.Debug {
+		// Registra as queries de cada requisição (feitas com .Ctx(ctx.Request.Context()))
+		// para apontar N+1 no Debug Dashboard.
+		r.Use(queryTrace)
+	}
 	r.Use(secmiddleware.MaxBodySize(32 << 20)) // 32 MB default
 	if !cfg.App.Debug {
 		r.Use(secmiddleware.SecureHeaders)
 	}
 	r.Use(secmiddleware.AllowedHosts(cfg.Security.AllowedHost, cfg.App.Debug))
 	r.Use(csrf.Middleware)
+	if len(i18n.Locales()) > 0 {
+		// Só com traduções carregadas: sem elas não há idioma a escolher.
+		r.Use(i18n.Middleware)
+	}
 	a := auth.New(cfg.Security.SecretKey)
-	store := session.NewStore(time.Duration(cfg.Security.SessionTTL) * time.Second)
+	sessionTTL := time.Duration(cfg.Security.SessionTTL) * time.Second
+	var store *session.Store
+	switch cfg.Security.SessionDriver {
+	case "redis":
+		rs, err := session.NewRedisStore(sessionTTL, cfg.Security.SessionRedisAddr, cfg.Security.SessionRedisPassword)
+		if err != nil {
+			if !cfg.App.Debug {
+				return nil, fmt.Errorf("bootstrap: SESSION_DRIVER=redis: %w", err)
+			}
+			log.Printf("bootstrap: SESSION_DRIVER=redis mas %v — usando sessões em memória (só em development)\n", err)
+			store = session.NewStore(sessionTTL)
+		} else {
+			store = rs
+			a.SetRevocationStore(auth.NewRedisRevocation(rs.RedisClient()))
+			log.Printf("bootstrap: sessões e revogação de tokens no redis @ %s\n", cfg.Security.SessionRedisAddr)
+		}
+	case "", "memory":
+		store = session.NewStore(sessionTTL)
+	default:
+		return nil, fmt.Errorf("bootstrap: SESSION_DRIVER=%q desconhecido (use memory ou redis)", cfg.Security.SessionDriver)
+	}
 
 	dbm := orm.LoadDatabases(cfg.Databases)
 
@@ -167,6 +272,33 @@ func Init(envPath string) (*Framework, error) {
 	}
 
 	auth.SetDBEnabled(orm.HasConnections())
+	if orm.HasConnections() {
+		// Versão dos tokens por usuário: derivada do hash da senha — trocar a
+		// senha invalida os tokens de API emitidos antes.
+		a.SetVersionFunc(func(userID string) (string, error) {
+			db := dbm.Use()
+			if db == nil {
+				return "", errors.New("auth: sem banco")
+			}
+			u, err := orm.FromDB[auth.User](db).Where("id = ?", userID).First()
+			if err != nil {
+				return "", err
+			}
+			return a.TokenVersionOf(u.Password), nil
+		})
+	}
+	if orm.HasConnections() {
+		// unique/exists da validação consultam o banco padrão.
+		validation.SetDB(func() *database.DB { return dbm.Use() })
+		// Permissões (core/security/authz) recebem o usuário da sessão.
+		authz.SetUserResolver(func(ctx *router.Context) any {
+			u, err := auth.GetUser(dbm.Use(), store, ctx.Request)
+			if err != nil || u == nil {
+				return nil
+			}
+			return u
+		})
+	}
 	if err := auth.SetLoginField(cfg.Security.LoginField); err != nil {
 		log.Fatalf("bootstrap: %v", err)
 	}
@@ -180,6 +312,19 @@ func Init(envPath string) (*Framework, error) {
 		Auth:     a,
 		Sessions: store,
 		Timezone: tz,
+		Log:      lg,
+		Schedule: schedule.New(tz),
+		Storage:  storage.NewManager(cfg.Storage.Disk),
+
+		logCloser: logCloser,
+	}
+	if rc := store.RedisClient(); rc != nil {
+		f.Schedule.SetLocker(schedule.NewRedisLocker(rc))
+	}
+	if local, err := storage.NewLocal(cfg.Storage.LocalRoot, cfg.Storage.LocalURL); err != nil {
+		log.Printf("bootstrap: storage local em %s: %v\n", cfg.Storage.LocalRoot, err)
+	} else {
+		f.Storage.Register("local", local)
 	}
 
 	if cfg.Cache.Enabled {
@@ -328,6 +473,17 @@ func Init(envPath string) (*Framework, error) {
 	return f, nil
 }
 
+// queryTrace (só em development) liga ao context da requisição o registro
+// de queries que alimenta a detecção de N+1 do Debug Dashboard.
+func queryTrace(next router.HandlerFunc) router.HandlerFunc {
+	return func(ctx *router.Context) {
+		c, trace := database.WithRequestTrace(ctx.Request.Context(), ctx.Request.Method, ctx.Request.URL.Path)
+		ctx.Request = ctx.Request.WithContext(c)
+		defer trace.Finish()
+		next(ctx)
+	}
+}
+
 // browsableAddr traduz o endereço de bind para um endereço que o navegador
 // consiga realmente acessar. 0.0.0.0 (e variantes "escute em tudo") são
 // válidos para o servidor ESCUTAR, mas não são um destino ao qual um
@@ -395,10 +551,7 @@ func (f *Framework) Run() error {
 	addr := f.Settings.Server.Host + ":" + f.Settings.Server.Port
 	fmt.Printf("Kyrux running on http://%s (workers: %d)\n", browsableAddr(f.Settings.Server.Host, f.Settings.Server.Port), f.Settings.Server.Workers)
 
-	writeTimeout := 10 * time.Second
-	if f.Settings.App.Debug {
-		writeTimeout = 0 // SSE (hotreload) precisa de conexões de longa duração
-	}
+	f.Schedule.Start()
 
 	srv := &http.Server{
 		Addr:    addr,
@@ -406,10 +559,12 @@ func (f *Framework) Run() error {
 		// ReadHeaderTimeout limita o tempo de envio dos cabeçalhos —
 		// defesa direta contra Slowloris (headers enviados byte a byte).
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      writeTimeout,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		// SERVER_READ_TIMEOUT / SERVER_WRITE_TIMEOUT / SERVER_IDLE_TIMEOUT;
+		// por rota, ctx.SetWriteDeadline / ctx.SetReadDeadline.
+		ReadTimeout:    f.Settings.Server.ReadTimeout,
+		WriteTimeout:   f.Settings.Server.WriteTimeout,
+		IdleTimeout:    f.Settings.Server.IdleTimeout,
+		MaxHeaderBytes: 1 << 20,
 	}
 
 	quit := make(chan os.Signal, 1)
@@ -425,14 +580,7 @@ func (f *Framework) Run() error {
 		if err := srv.Shutdown(ctx); err != nil {
 			log.Printf("bootstrap: shutdown: %v\n", err)
 		}
-		// Drena a fila de tarefas antes de encerrar — trabalho enfileirado
-		// não se perde num deploy.
-		if f.Queue != nil {
-			f.Queue.Close()
-		}
-		if f.Cache != nil {
-			f.Cache.Close()
-		}
+		f.Close()
 		fmt.Printf("[%s] see you again.\n", time.Now().Format("15:04:05"))
 		close(done)
 	}()
@@ -442,4 +590,34 @@ func (f *Framework) Run() error {
 	}
 	<-done
 	return nil
+}
+
+// Close encerra os serviços do framework: drena a fila (trabalho enfileirado
+// não se perde num deploy), fecha cache, Realtime, EventBus e as conexões de
+// banco. Chamado no shutdown do servidor e ao fim de comandos de terminal
+// que iniciaram o framework. Idempotente.
+func (f *Framework) Close() {
+	f.closeOnce.Do(func() {
+		if f.Schedule != nil {
+			f.Schedule.Stop()
+		}
+		if f.Queue != nil {
+			f.Queue.Close()
+		}
+		if f.Cache != nil {
+			f.Cache.Close()
+		}
+		if f.Realtime != nil {
+			f.Realtime.DisableRedis()
+		}
+		if f.Events != nil {
+			f.Events.Close()
+		}
+		if f.DB != nil {
+			f.DB.Close()
+		}
+		if f.logCloser != nil {
+			f.logCloser.Close()
+		}
+	})
 }

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% block "title" %}{{ AppName }} | Framework Web em Go{% endblock "title" %}
+
+{% block "content" %}
+  <div class="status-badge"><span class="status-dot"></span> Servidor operacional</div>
+  <h1>Bem-vindo ao<br><span class="highlight">Kyrux Framework</span></h1>
+  <p class="subtitle">Esta página vem do app <code>test</code> (<code>apps/test/templates/home.html</code>). Edite o template ou remova o app com <code>go run main.go removeapp test</code> quando o seu projeto tiver a própria página inicial.</p>
+  <div class="cards">
+    <div class="card"><div class="card-icon">&#x26A1;</div><h3>SSR-First</h3><p>Renderização server-side com injeção automática de realtime.</p></div>
+    <div class="card"><div class="card-icon">&#x1F4E1;</div><h3>Event-Driven</h3><p>EventBus interno desacoplado para comunicação entre módulos.</p></div>
+    <div class="card"><div class="card-icon">&#x1F510;</div><h3>Security</h3><p>Auth, sessão, criptografia e middleware centralizados.</p></div>
+    <div class="card"><div class="card-icon">&#x1F501;</div><h3>Realtime</h3><p>WebSocket invisível com bridge automático ao EventBus.</p></div>
+  </div>
+  <div class="info-grid">
+    <div class="info-item"><span class="info-label">Ambiente</span><span class="info-value">{{ Env }}</span></div>
+    <div class="info-item"><span class="info-label">Endereço</span><span class="info-value">{{ Addr }}</span></div>
+    <div class="info-item"><span class="info-label">Status</span><span class="info-value ok">&#x25CF; online</span></div>
+    <div class="info-item"><span class="info-label">Runtime</span><span class="info-value">{{ GoVersion }}</span></div>
+  </div>
+  <div class="actions">
+    {{ if .debug }}<a href="/kyrux/debug/" class="btn btn-ghost">&#9881; Debug</a>{{ end }}
+    <a href="{{ url "test_errors" }}" class="btn btn-ghost">Páginas de erro</a>
+    <a href="https://framework.kyrux.com.br/docs/" target="_blank" rel="noopener" class="btn btn-primary">Documentação &#8599;</a>
+  </div>
+{% endblock "content" %}

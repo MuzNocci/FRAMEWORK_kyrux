@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"kyrux/core/security/crypton"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -124,6 +125,16 @@ func registerCRUD[T any](rm *registeredModel) {
 			raw := form.Get(f.Column)
 			if f.IsHash && raw == "" {
 				return fmt.Errorf("campo %q é obrigatório", f.Label)
+			}
+			if f.IsHash {
+				// Hash feito aqui, sempre: no Create o ORM grava como está uma
+				// string que já tenha formato de hash, então um valor digitado
+				// imitando um hash viraria o hash da conta.
+				hashed, err := crypton.HashPassword(raw)
+				if err != nil {
+					return fmt.Errorf("campo %q: %w", f.Label, err)
+				}
+				raw = hashed
 			}
 			if err := setFieldFromString(v.Field(f.GoIndex), raw, f); err != nil {
 				return fmt.Errorf("campo %q: %w", f.Label, err)

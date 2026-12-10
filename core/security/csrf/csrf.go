@@ -58,6 +58,18 @@ var secureCookie bool
 var atomicSecret atomic.Value
 var exemptPrefixes []string
 
+// crossOrigin é a segunda camada: recusa requisições inseguras que o próprio
+// navegador marca como vindas de outro site (Sec-Fetch-Site: cross-site) ou
+// cujo Origin não bate com o Host — mesmo que o token CSRF tenha vazado.
+// Clientes sem esses headers (curl, apps, servidores) passam para a checagem
+// do token normalmente.
+var crossOrigin = http.NewCrossOriginProtection()
+
+// AddTrustedOrigin libera um Origin externo confiável (ex:
+// "https://painel.meusite.com.br") para POST/PUT/PATCH/DELETE cross-origin.
+// O token CSRF continua sendo exigido.
+func AddTrustedOrigin(origin string) error { return crossOrigin.AddTrustedOrigin(origin) }
+
 // Exempt isenta um prefixo de path da validação CSRF (ex: "/api/").
 // Use para APIs autenticadas por Bearer token (RequireAuth), que não usam
 // cookies — sem a isenção, clientes JSON puros recebem 403 em POST/PUT/DELETE.
@@ -100,6 +112,13 @@ func secretKey() []byte {
 // em formulários — use para montar forms fora do engine de templates padrão
 // (ex: `<input type="hidden" name="` + csrf.FieldName() + `" value="...">`).
 func FieldName() string { return fieldName }
+
+// CookieName é o nome do cookie do token bruto (com __Host- em produção).
+func CookieName() string { return cookieName() }
+
+// SignToken devolve o token a enviar (campo ou X-CSRF-Token) para o valor
+// bruto do cookie. Usado pelo cliente de testes (core/kyruxtest).
+func SignToken(raw string) string { return sign(raw) }
 
 // TokenFor devolve o token CSRF assinado da requisição atual — o mesmo valor
 // que {{ csrf_token }} injeta no form. Útil para expor o token em respostas
@@ -149,6 +168,10 @@ func Middleware(next router.HandlerFunc) router.HandlerFunc {
 		ctx.Set(rawKey, raw)
 
 		if unsafeMethods[ctx.Request.Method] && !isExempt(ctx.Request.URL.Path) {
+			if err := crossOrigin.Check(ctx.Request); err != nil {
+				falha(ctx, http.StatusForbidden, "403 Forbidden — requisição de outra origem recusada")
+				return
+			}
 			ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxRequestBody)
 
 			submitted, parseErr := formValue(ctx.Request, fieldName)

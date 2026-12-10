@@ -1,10 +1,10 @@
 package orm
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"kyrux/core/database"
-	"kyrux/core/security/crypton"
 	"math"
 	"reflect"
 	"regexp"
@@ -32,20 +32,6 @@ var reDefault = regexp.MustCompile(`(?i)^(-?[0-9]+(\.[0-9]+)?|'[^']*'|[a-zA-Z_][
 
 func validDefault(s string) bool { return reDefault.MatchString(strings.TrimSpace(s)) }
 
-// sqlExec é satisfeito por *database.DB e *database.Tx — permite que o mesmo
-// builder execute dentro e fora de transações.
-type sqlExec interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	Query(query string, args ...any) (*sql.Rows, error)
-	QueryRow(query string, args ...any) *sql.Row
-}
-
-// stmtPreparer é implementado por *database.DB (cache LRU de statements).
-// Transações executam direto — o *sql.Tx já tem afinidade de conexão.
-type stmtPreparer interface {
-	PrepareCached(query string) (*sql.Stmt, error)
-}
-
 // whereClause é uma condição do WHERE com o conectivo que a liga à anterior.
 type whereClause struct {
 	cond string
@@ -56,7 +42,10 @@ type whereClause struct {
 // Construa com orm.From[T](connName), orm.FromDB[T](db) ou orm.FromTx[T](tx)
 // e encadeie os métodos antes de executar.
 type Query[T any] struct {
+	ctx      context.Context
 	exec     sqlExec
+	primary  bool     // Primary(): leituras no banco primário, não na réplica
+	with     []string // relações a carregar (With)
 	driver   string
 	schema   string
 	meta     *ModelMeta
@@ -69,7 +58,65 @@ type Query[T any] struct {
 	distinct bool
 	limit    int
 	offset   int
+	trashed  trashedMode // soft delete: sem apagados (padrão), com ou só apagados
 	err      error
+}
+
+type trashedMode int8
+
+const (
+	withoutTrashed trashedMode = iota
+	withTrashed
+	onlyTrashed
+)
+
+// Ctx define o context das queries deste builder — cancelamento quando o
+// cliente desconecta, prazo e tracing:
+//
+//	posts, err := orm.FromDB[Post](db).Ctx(ctx.Request.Context()).All()
+//
+// Sem Ctx, vale o context da transação (TransactionContext) ou Background,
+// sempre com o prazo padrão de DB_QUERY_TIMEOUT quando ctx não tiver prazo.
+func (q *Query[T]) Ctx(ctx context.Context) *Query[T] {
+	q.ctx = ctx
+	return q
+}
+
+// Primary força as leituras deste builder no banco primário, mesmo com
+// réplica de leitura (DB_READ_DSN) configurada — use quando precisar ler o
+// que acabou de escrever (a réplica pode estar alguns instantes atrás).
+func (q *Query[T]) Primary() *Query[T] {
+	q.primary = true
+	return q
+}
+
+// readExec é onde as leituras rodam: a réplica de leitura, se houver (e o
+// builder não estiver numa transação nem em Primary), ou o próprio exec.
+func (q *Query[T]) readExec() sqlExec {
+	if q.primary {
+		return q.exec
+	}
+	if db, ok := q.exec.(*database.DB); ok && db.Read != nil {
+		return db.Read
+	}
+	return q.exec
+}
+
+// With carrega as relações declaradas com kyrux:"rel:<coluna>" junto com o
+// resultado — uma query a mais por relação, qualquer que seja o número de
+// linhas (sem N+1). Vale para All, First, Last, Paginate, PaginateNoCount,
+// PaginateAfter e Chunk:
+//
+//	posts, err := orm.FromDB[Post](db).With("Autor", "Comentarios").All()
+func (q *Query[T]) With(relations ...string) *Query[T] {
+	for _, name := range relations {
+		if _, ok := q.meta.Relations[name]; !ok {
+			q.err = fmt.Errorf("orm: with: %s não tem relação %q (declare o campo com kyrux:\"rel:<coluna>\")", q.meta.Table, name)
+			return q
+		}
+	}
+	q.with = append(q.with, relations...)
+	return q
 }
 
 // Select define as colunas a retornar (ex: "id", "first_name", "email").
@@ -276,19 +323,61 @@ func (q *Query[T]) WhereIn(col string, vals ...any) *Query[T] {
 		q.err = fmt.Errorf("orm: wherein: lista com %d valores excede o limite de %d — pagine ou reescreva como subquery/JOIN", len(vals), maxWhereInSize)
 		return q
 	}
+	// O tamanho da lista é arredondado para cima (repetindo o último valor,
+	// o que não muda o resultado do IN): listas de 7, 8 ou 9 itens geram o
+	// mesmo SQL, então o cache de prepared statements guarda poucas variantes
+	// em vez de uma por tamanho.
+	vals = padInList(vals)
+	// Oracle recusa mais de 1000 itens num IN: quebra em vários, ligados por OR.
+	per := dialectOf(q.driver).maxInList()
 	var sb strings.Builder
-	sb.WriteString(col)
-	sb.WriteString(" IN (")
-	for i := range vals {
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		sb.WriteByte('?')
+	if len(vals) > per {
+		sb.WriteByte('(')
 	}
-	sb.WriteByte(')')
+	for start := 0; start < len(vals); start += per {
+		end := min(start+per, len(vals))
+		if start > 0 {
+			sb.WriteString(" OR ")
+		}
+		sb.WriteString(col)
+		sb.WriteString(" IN (")
+		for i := start; i < end; i++ {
+			if i > start {
+				sb.WriteString(", ")
+			}
+			sb.WriteByte('?')
+		}
+		sb.WriteByte(')')
+	}
+	if len(vals) > per {
+		sb.WriteByte(')')
+	}
 	q.where = append(q.where, whereClause{cond: sb.String()})
 	q.args = append(q.args, vals...)
 	return q
+}
+
+// padInList arredonda o tamanho da lista para o próximo degrau (1, 2, 4, 8,
+// 16, 32, 64, 128, 256, depois múltiplos de 256), repetindo o último valor.
+func padInList(vals []any) []any {
+	n := len(vals)
+	target := 1
+	for target < n && target < 256 {
+		target <<= 1
+	}
+	if n > 256 {
+		target = (n + 255) / 256 * 256
+	}
+	target = min(target, maxWhereInSize)
+	if target <= n {
+		return vals
+	}
+	out := make([]any, target)
+	copy(out, vals)
+	for i := n; i < target; i++ {
+		out[i] = vals[n-1]
+	}
+	return out
 }
 
 // Search filtra por uma condição de busca full-text (linguagem natural)
@@ -380,16 +469,32 @@ func (q *Query[T]) Offset(n int) *Query[T] {
 
 // ── execução ──────────────────────────────────────────────────────────────────
 
-// queryRows executa via cache de statements quando disponível (conexão),
-// ou direto (transação). Ver execCached/queryRowCached/queryCached em
-// exec.go — mesma lógica, compartilhada com as escritas.
-func (q *Query[T]) queryRows(sqlStr string, args []any) (*sql.Rows, error) {
-	return queryCached(q.exec, sqlStr, args)
+// rows executa uma leitura (na réplica, quando houver) com o context do
+// builder. done fecha as linhas e libera o statement — chame com defer.
+func (q *Query[T]) rows(sqlStr string, args []any) (*sql.Rows, func(), error) {
+	return queryRows(q.ctx, q.readExec(), sqlStr, args)
 }
 
 // scanRow executa a query e escaneia a única linha esperada em dest.
 func (q *Query[T]) scanRow(sqlStr string, args []any, dest ...any) error {
-	return queryRowCached(q.exec, sqlStr, args).Scan(dest...)
+	return scanRow(q.ctx, q.readExec(), sqlStr, args, dest...)
+}
+
+// fetch executa sqlStr e devolve as linhas como []T, com as relações de With.
+func (q *Query[T]) fetch(sqlStr string, args []any) ([]T, error) {
+	rows, done, err := q.rows(sqlStr, args)
+	if err != nil {
+		return nil, err
+	}
+	items, err := scanRows[T](rows, q.meta)
+	done()
+	if err != nil {
+		return nil, err
+	}
+	if err := q.loadRelations(items); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // All executa a query e retorna todas as linhas encontradas.
@@ -398,28 +503,102 @@ func (q *Query[T]) All() ([]T, error) {
 		return nil, q.err
 	}
 	sqlStr, args := q.buildSelect(0)
-	rows, err := q.queryRows(sqlStr, args)
+	items, err := q.fetch(sqlStr, args)
 	if err != nil {
 		return nil, fmt.Errorf("orm: all: %w", err)
 	}
-	defer rows.Close()
-	return scanRows[T](rows, q.meta)
+	return items, nil
 }
 
 // Each itera o resultado em streaming, uma linha por vez — memória O(1),
 // indicado para result sets grandes (equivalente ao iterator() do Django).
-// fn devolvendo erro interrompe a iteração e propaga o erro.
+// fn devolvendo erro interrompe a iteração e propaga o erro. Com With, use
+// Chunk (Each carregaria as relações linha a linha, o próprio N+1).
 func (q *Query[T]) Each(fn func(*T) error) error {
 	if q.err != nil {
 		return q.err
 	}
+	if len(q.with) > 0 {
+		return fmt.Errorf("orm: each: With não é suportado em Each — use Chunk")
+	}
 	sqlStr, args := q.buildSelect(0)
-	rows, err := q.queryRows(sqlStr, args)
+	rows, done, err := q.rows(sqlStr, args)
 	if err != nil {
 		return fmt.Errorf("orm: each: %w", err)
 	}
-	defer rows.Close()
+	defer done()
 	return eachRow(rows, q.meta, fn)
+}
+
+// Chunk percorre o resultado em blocos de size linhas, ordenados pela PK
+// (paginação por keyset: o custo por bloco não cresce), chamando fn com cada
+// bloco — para processar tabelas grandes com memória limitada e, ao
+// contrário de Each, sem segurar uma conexão aberta durante o processamento.
+// fn devolvendo erro interrompe. Os filtros Where valem; o OrderBy é
+// substituído pela PK.
+func (q *Query[T]) Chunk(size int, fn func([]T) error) error {
+	if q.err != nil {
+		return q.err
+	}
+	if q.meta.PKField == nil {
+		return fmt.Errorf("orm: chunk: model %s sem kyrux:\"pk\"", q.meta.Table)
+	}
+	var cursor any
+	for {
+		page, err := q.PaginateAfter(q.meta.PKField.Column, cursor, false, size)
+		if err != nil {
+			return fmt.Errorf("orm: chunk: %w", err)
+		}
+		if len(page.Items) > 0 {
+			if err := fn(page.Items); err != nil {
+				return err
+			}
+		}
+		if !page.HasNext {
+			return nil
+		}
+		cursor = page.NextCursor
+	}
+}
+
+// Pluck devolve os valores de uma coluna como []V (um SELECT só daquela
+// coluna, sem montar structs):
+//
+//	emails, err := orm.Pluck[User, string](orm.FromDB[User](db).WhereEq("is_active", true), "email")
+func Pluck[T any, V any](q *Query[T], col string) ([]V, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	if !validIdent(col) {
+		return nil, fmt.Errorf("orm: pluck: identificador inválido: %q", col)
+	}
+	rq := *q
+	rq.cols = []string{col}
+	sqlStr, args := rq.buildSelect(0)
+	rows, done, err := rq.rows(sqlStr, args)
+	if err != nil {
+		return nil, fmt.Errorf("orm: pluck: %w", err)
+	}
+	defer done()
+	var out []V
+	f, encrypted := q.meta.ColToField[col]
+	encrypted = encrypted && f.IsEncrypt
+	for rows.Next() {
+		var v V
+		if err := rows.Scan(&v); err != nil {
+			return nil, fmt.Errorf("orm: pluck: %w", err)
+		}
+		if encrypted {
+			if err := decryptField(reflect.ValueOf(&v).Elem()); err != nil {
+				return nil, fmt.Errorf("orm: pluck: decrypt coluna %s: %w", col, err)
+			}
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("orm: pluck: %w", err)
+	}
+	return out, nil
 }
 
 // First retorna a primeira linha encontrada.
@@ -429,14 +608,9 @@ func (q *Query[T]) First() (*T, error) {
 		return nil, q.err
 	}
 	sqlStr, args := q.buildSelect(1)
-	rows, err := q.queryRows(sqlStr, args)
+	results, err := q.fetch(sqlStr, args)
 	if err != nil {
 		return nil, fmt.Errorf("orm: first: %w", err)
-	}
-	defer rows.Close()
-	results, err := scanRows[T](rows, q.meta)
-	if err != nil {
-		return nil, err
 	}
 	if len(results) == 0 {
 		return nil, sql.ErrNoRows
@@ -486,9 +660,9 @@ func (q *Query[T]) Exists() (bool, error) {
 	sb.WriteString("SELECT 1")
 	q.writeFrom(&sb)
 	q.writeWhere(&sb)
-	sb.WriteString(" LIMIT 1")
+	args := dialectOf(q.driver).writeLimit(&sb, false, 1, 0, append([]any{}, q.args...))
 	var one int
-	err := q.scanRow(rewritePlaceholders(q.driver, sb.String()), q.args, &one)
+	err := q.scanRow(rewritePlaceholders(q.driver, sb.String()), args, &one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -574,23 +748,12 @@ func (q *Query[T]) Update(values map[string]any) error {
 		val := values[col]
 		// Fail-closed: erro no hash/encrypt aborta o UPDATE — jamais
 		// gravar plaintext numa coluna marcada como sensível.
-		if f, ok := colMeta[col]; ok {
-			if f.IsHash {
-				if s, ok2 := val.(string); ok2 && !strings.HasPrefix(s, "$argon2id$") {
-					hashed, err := crypton.HashPassword(s)
-					if err != nil {
-						return fmt.Errorf("orm: update: hash campo %s: %w", col, err)
-					}
-					val = hashed
-				}
-			} else if f.IsEncrypt {
-				if s, ok2 := val.(string); ok2 {
-					enc, err := crypton.Encrypt(s)
-					if err != nil {
-						return fmt.Errorf("orm: update: encrypt campo %s: %w", col, err)
-					}
-					val = enc
-				}
+		// Hash: todo valor string recebe hash; só crypton.Hashed passa como
+		// está (ver protectValue).
+		if f, ok := colMeta[col]; ok && (f.IsHash || f.IsEncrypt) {
+			var err error
+			if val, err = protectValue(f, val, false); err != nil {
+				return fmt.Errorf("orm: update: %w", err)
 			}
 		}
 		args = append(args, val)
@@ -610,19 +773,114 @@ func (q *Query[T]) Update(values map[string]any) error {
 
 	var sb strings.Builder
 	sb.WriteString("UPDATE ")
-	sb.WriteString(qualifiedTable(q.schema, q.meta.Table))
+	sb.WriteString(qualifiedTable(q.driver, q.schema, q.meta.Table))
 	sb.WriteString(" SET ")
 	sb.WriteString(strings.Join(setClauses, ", "))
 	q.writeWhere(&sb)
-	if _, err := execCached(q.exec, rewritePlaceholders(q.driver, sb.String()), args); err != nil {
+	if _, err := execSQL(q.ctx, q.exec, rewritePlaceholders(q.driver, sb.String()), args); err != nil {
 		return fmt.Errorf("orm: update: %w", err)
 	}
 	return nil
 }
 
-// Delete remove as linhas que correspondem ao WHERE.
+// Increment soma by à coluna numérica col nas linhas do WHERE, de forma
+// atômica no banco (SET col = col + ?) — sem a corrida de ler, somar em Go e
+// gravar. Exige WHERE. Campos autonow recebem CURRENT_TIMESTAMP.
+//
+//	err := orm.FromDB[Produto](db).WhereEq("id", 7).Increment("estoque", 3)
+func (q *Query[T]) Increment(col string, by any) error { return q.addTo(col, "+", by) }
+
+// Decrement subtrai by da coluna numérica col — ver Increment.
+func (q *Query[T]) Decrement(col string, by any) error { return q.addTo(col, "-", by) }
+
+func (q *Query[T]) addTo(col, op string, by any) error {
+	if q.err != nil {
+		return q.err
+	}
+	if len(q.where) == 0 {
+		return fmt.Errorf("orm: increment/decrement sem WHERE não é permitido")
+	}
+	if len(q.joins) > 0 {
+		return fmt.Errorf("orm: increment/decrement com JOIN não é suportado")
+	}
+	f, ok := q.meta.ColToField[col]
+	if !ok {
+		return fmt.Errorf("orm: increment/decrement: coluna desconhecida: %q", col)
+	}
+	if f.IsHash || f.IsEncrypt || f.IsPK {
+		return fmt.Errorf("orm: increment/decrement: coluna %q não é numérica comum", col)
+	}
+	sets := []string{col + " = " + col + " " + op + " ?"}
+	for _, af := range q.meta.Fields {
+		if af.IsAutoNow && af.Column != col {
+			sets = append(sets, af.Column+" = CURRENT_TIMESTAMP")
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString("UPDATE ")
+	sb.WriteString(qualifiedTable(q.driver, q.schema, q.meta.Table))
+	sb.WriteString(" SET ")
+	sb.WriteString(strings.Join(sets, ", "))
+	q.writeWhere(&sb)
+	args := append([]any{by}, q.args...)
+	if _, err := execSQL(q.ctx, q.exec, rewritePlaceholders(q.driver, sb.String()), args); err != nil {
+		return fmt.Errorf("orm: increment/decrement: %w", err)
+	}
+	return nil
+}
+
+// WithTrashed inclui as linhas apagadas com soft delete (kyrux:"softdelete").
+func (q *Query[T]) WithTrashed() *Query[T] { q.trashed = withTrashed; return q }
+
+// OnlyTrashed traz só as linhas apagadas com soft delete.
+func (q *Query[T]) OnlyTrashed() *Query[T] { q.trashed = onlyTrashed; return q }
+
+// Restore desfaz o soft delete das linhas apagadas que correspondem ao WHERE.
+func (q *Query[T]) Restore() error {
+	sd := q.meta.SoftDelete
+	if sd == nil {
+		return fmt.Errorf("orm: restore: %s não tem campo kyrux:\"softdelete\"", q.meta.Table)
+	}
+	q.trashed = onlyTrashed
+	return q.setSoftDeleted("restore", "NULL")
+}
+
+// ForceDelete apaga as linhas de verdade, mesmo em models com soft delete.
+// Para apagar também as já marcadas, use WithTrashed().Where(...).ForceDelete().
+func (q *Query[T]) ForceDelete() error { return q.hardDelete() }
+
+func (q *Query[T]) setSoftDeleted(op, value string) error {
+	if q.err != nil {
+		return q.err
+	}
+	if len(q.where) == 0 {
+		return fmt.Errorf("orm: %s sem WHERE não é permitido", op)
+	}
+	if len(q.joins) > 0 {
+		return fmt.Errorf("orm: %s com JOIN não é suportado", op)
+	}
+	var sb strings.Builder
+	sb.WriteString("UPDATE ")
+	sb.WriteString(qualifiedTable(q.driver, q.schema, q.meta.Table))
+	sb.WriteString(" SET " + q.meta.SoftDelete.Column + " = " + value)
+	q.writeWhere(&sb)
+	if _, err := execSQL(q.ctx, q.exec, rewritePlaceholders(q.driver, sb.String()), q.args); err != nil {
+		return fmt.Errorf("orm: %s: %w", op, err)
+	}
+	return nil
+}
+
+// Delete remove as linhas que correspondem ao WHERE. Em models com
+// kyrux:"softdelete", só marca a data (ver ForceDelete e Restore).
 // Exige ao menos uma cláusula WHERE para evitar deleções acidentais globais.
 func (q *Query[T]) Delete() error {
+	if q.meta.SoftDelete != nil {
+		return q.setSoftDeleted("delete", "CURRENT_TIMESTAMP")
+	}
+	return q.hardDelete()
+}
+
+func (q *Query[T]) hardDelete() error {
 	if q.err != nil {
 		return q.err
 	}
@@ -634,9 +892,9 @@ func (q *Query[T]) Delete() error {
 	}
 	var sb strings.Builder
 	sb.WriteString("DELETE FROM ")
-	sb.WriteString(qualifiedTable(q.schema, q.meta.Table))
+	sb.WriteString(qualifiedTable(q.driver, q.schema, q.meta.Table))
 	q.writeWhere(&sb)
-	if _, err := execCached(q.exec, rewritePlaceholders(q.driver, sb.String()), q.args); err != nil {
+	if _, err := execSQL(q.ctx, q.exec, rewritePlaceholders(q.driver, sb.String()), q.args); err != nil {
 		return fmt.Errorf("orm: delete: %w", err)
 	}
 	return nil
@@ -664,9 +922,12 @@ func (q *Query[T]) GetOrCreate(defaults *T) (obj *T, created bool, err error) {
 	if err != sql.ErrNoRows {
 		return nil, false, err
 	}
-	if err := createInto(q.exec, q.driver, q.schema, defaults); err != nil {
+	if err := createInto(q.target(), defaults); err != nil {
 		if isUniqueViolation(err) {
-			if obj, ferr := q.First(); ferr == nil {
+			// Relê no primário: a réplica pode ainda não ter a linha.
+			rq := *q
+			rq.primary = true
+			if obj, ferr := rq.First(); ferr == nil {
 				return obj, false, nil
 			}
 		}
@@ -683,14 +944,16 @@ func (q *Query[T]) GetOrCreate(defaults *T) (obj *T, created bool, err error) {
 // em vez de propagar o erro — mas isso só protege de verdade quando as
 // colunas do filtro têm constraint UNIQUE no banco.
 func (q *Query[T]) UpdateOrCreate(values map[string]any, defaults *T) (created bool, err error) {
-	exists, err := q.Exists()
+	pq := *q
+	pq.primary = true // decisão de escrita: lê do primário
+	exists, err := pq.Exists()
 	if err != nil {
 		return false, err
 	}
 	if exists {
 		return false, q.Update(values)
 	}
-	if err := createInto(q.exec, q.driver, q.schema, defaults); err != nil {
+	if err := createInto(q.target(), defaults); err != nil {
 		if isUniqueViolation(err) {
 			return false, q.Update(values)
 		}
@@ -761,15 +1024,9 @@ func (q *Query[T]) Paginate(page, pageSize int) (Page[T], error) {
 
 	offset := (page - 1) * pageSize
 	sqlStr, args := q.buildSelectPage(pageSize, offset)
-	rows, err := q.queryRows(sqlStr, args)
+	items, err := q.fetch(sqlStr, args)
 	if err != nil {
 		return Page[T]{}, fmt.Errorf("orm: paginate: %w", err)
-	}
-	defer rows.Close()
-
-	items, err := scanRows[T](rows, q.meta)
-	if err != nil {
-		return Page[T]{}, err
 	}
 
 	return Page[T]{
@@ -795,15 +1052,9 @@ func (q *Query[T]) PaginateNoCount(page, pageSize int) (Page[T], error) {
 
 	offset := (page - 1) * pageSize
 	sqlStr, args := q.buildSelectPage(pageSize+1, offset)
-	rows, err := q.queryRows(sqlStr, args)
+	items, err := q.fetch(sqlStr, args)
 	if err != nil {
 		return Page[T]{}, fmt.Errorf("orm: paginate: %w", err)
-	}
-	defer rows.Close()
-
-	items, err := scanRows[T](rows, q.meta)
-	if err != nil {
-		return Page[T]{}, err
 	}
 
 	hasNext := len(items) > pageSize
@@ -878,15 +1129,9 @@ func (q *Query[T]) PaginateAfter(col string, after any, desc bool, limit int) (K
 	rq.orderBy = []string{order}
 
 	sqlStr, args := rq.buildSelect(limit + 1)
-	rows, err := rq.queryRows(sqlStr, args)
+	items, err := rq.fetch(sqlStr, args)
 	if err != nil {
 		return KeysetPage[T]{}, fmt.Errorf("orm: paginateafter: %w", err)
-	}
-	defer rows.Close()
-
-	items, err := scanRows[T](rows, rq.meta)
-	if err != nil {
-		return KeysetPage[T]{}, err
 	}
 
 	hasNext := len(items) > limit
@@ -904,12 +1149,21 @@ func (q *Query[T]) PaginateAfter(col string, after any, desc bool, limit int) (K
 
 // ── construção de SQL ─────────────────────────────────────────────────────────
 
-// writeWhere escreve a cláusula WHERE com cada condição parentesizada.
+// writeWhere escreve a cláusula WHERE com cada condição parentesizada e,
+// em models com soft delete, o filtro das linhas apagadas.
 func (q *Query[T]) writeWhere(sb *strings.Builder) {
+	scope := q.softScope()
 	if len(q.where) == 0 {
+		if scope != "" {
+			sb.WriteString(" WHERE " + scope)
+		}
 		return
 	}
 	sb.WriteString(" WHERE ")
+	if scope != "" {
+		sb.WriteByte('(')
+		defer sb.WriteString(") AND " + scope)
+	}
 	for i, w := range q.where {
 		if i > 0 {
 			if w.or {
@@ -924,10 +1178,26 @@ func (q *Query[T]) writeWhere(sb *strings.Builder) {
 	}
 }
 
+// softScope devolve a condição do soft delete ("" sem soft delete ou com WithTrashed).
+func (q *Query[T]) softScope() string {
+	sd := q.meta.SoftDelete
+	if sd == nil || q.trashed == withTrashed {
+		return ""
+	}
+	col := sd.Column
+	if len(q.joins) > 0 {
+		col = q.meta.Table + "." + col
+	}
+	if q.trashed == onlyTrashed {
+		return col + " IS NOT NULL"
+	}
+	return col + " IS NULL"
+}
+
 // writeFrom escreve "FROM tabela" seguido das cláusulas de JOIN.
 func (q *Query[T]) writeFrom(sb *strings.Builder) {
 	sb.WriteString(" FROM ")
-	sb.WriteString(qualifiedTable(q.schema, q.meta.Table))
+	sb.WriteString(qualifiedTable(q.driver, q.schema, q.meta.Table))
 	for _, j := range q.joins {
 		sb.WriteByte(' ')
 		sb.WriteString(j)
@@ -967,49 +1237,47 @@ func (q *Query[T]) writeOrderBy(sb *strings.Builder) {
 // buildSelect monta o SQL SELECT respeitando os filtros, ordem e limite.
 // O parâmetro forceLimit substitui q.limit quando > 0 (usado por First).
 func (q *Query[T]) buildSelect(forceLimit int) (string, []any) {
-	var sb strings.Builder
-	q.writeSelectHead(&sb)
-	q.writeWhere(&sb)
-	q.writeOrderBy(&sb)
-
-	// LIMIT/OFFSET como placeholders: o SQL fica idêntico entre páginas,
-	// então o cache de prepared statements é reaproveitado de verdade.
 	lim := q.limit
 	if forceLimit > 0 {
 		lim = forceLimit
 	}
-	args := q.args
-	if len(q.rankArgs) > 0 || lim > 0 || q.offset > 0 {
-		args = append(make([]any, 0, len(q.args)+len(q.rankArgs)+2), q.args...)
-		args = append(args, q.rankArgs...)
-	}
-	if lim > 0 {
-		sb.WriteString(" LIMIT ?")
-		args = append(args, lim)
-	}
-	if q.offset > 0 {
-		sb.WriteString(" OFFSET ?")
-		args = append(args, q.offset)
-	}
-	return rewritePlaceholders(q.driver, sb.String()), args
+	return q.buildSelectLimit(lim, q.offset)
 }
 
-// buildSelectPage monta o SELECT com LIMIT/OFFSET fixos, ignorando q.limit e q.offset.
-func (q *Query[T]) buildSelectPage(pageSize, offset int) (string, []any) {
+// buildSelectPage monta o SELECT de uma página: LIMIT e OFFSET sempre
+// presentes (mesmo na primeira página), para o SQL ser idêntico entre
+// páginas e o statement em cache ser reaproveitado.
+func (q *Query[T]) buildSelectPage(lim, offset int) (string, []any) {
+	if offset == 0 {
+		offset = -1 // writeLimit: força OFFSET 0
+	}
+	return q.buildSelectLimit(lim, offset)
+}
+
+// buildSelectLimit monta o SELECT com LIMIT/OFFSET informados (no formato
+// do banco), ignorando q.limit e q.offset. LIMIT/OFFSET vão como
+// placeholders, para o cache de prepared statements reaproveitar o SQL.
+func (q *Query[T]) buildSelectLimit(lim, offset int) (string, []any) {
 	var sb strings.Builder
 	q.writeSelectHead(&sb)
 	q.writeWhere(&sb)
 	q.writeOrderBy(&sb)
-	sb.WriteString(" LIMIT ? OFFSET ?")
-	args := append(make([]any, 0, len(q.args)+len(q.rankArgs)+2), q.args...)
-	args = append(args, q.rankArgs...)
-	args = append(args, pageSize, offset)
+	args := q.args
+	if len(q.rankArgs) > 0 || lim > 0 || offset != 0 {
+		args = append(make([]any, 0, len(q.args)+len(q.rankArgs)+2), q.args...)
+		args = append(args, q.rankArgs...)
+	}
+	args = dialectOf(q.driver).writeLimit(&sb, len(q.orderBy) > 0, lim, offset, args)
 	return rewritePlaceholders(q.driver, sb.String()), args
+}
+
+// target devolve o destino de escrita do builder (conexão ou transação).
+func (q *Query[T]) target() target {
+	return target{ctx: q.ctx, exec: q.exec, driver: q.driver, schema: q.schema}
 }
 
 // compile-time: *database.DB e *database.Tx satisfazem sqlExec.
 var (
-	_ sqlExec      = (*database.DB)(nil)
-	_ sqlExec      = (*database.Tx)(nil)
-	_ stmtPreparer = (*database.DB)(nil)
+	_ sqlExec = (*database.DB)(nil)
+	_ sqlExec = (*database.Tx)(nil)
 )
