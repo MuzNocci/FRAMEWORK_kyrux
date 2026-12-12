@@ -44,6 +44,7 @@ const liveScriptJS = `(function(){
     ws.onmessage=function(e){
       try{
         var m=JSON.parse(e.data);
+        if(m.type==="kyrux:event"){window.dispatchEvent(new CustomEvent("kyrux:"+m.name,{detail:m.data}));return;}
         if(m.type!=="kyrux:dom")return;
         var el=document.querySelector('[kyrux-target="'+m.target+'"]');
         if(!el)return;

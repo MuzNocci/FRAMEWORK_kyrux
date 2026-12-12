@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"kyrux/core/database"
 	kyerrors "kyrux/core/errors"
 	"kyrux/core/router"
 	"kyrux/core/security/auth"
@@ -392,6 +393,42 @@ func RequireLogin(store *session.Store, loginURL string) router.MiddlewareFunc {
 			ctx.Set("session", sess)
 			next(ctx)
 		}
+	}
+}
+
+// RequireVerifiedEmail exige login e e-mail verificado (auth.VerifyEmail).
+// Sem sessão, manda para o login como RequireLogin; com e-mail não
+// verificado, redireciona para noticeURL (a página "confirme o seu e-mail",
+// com o botão de reenviar). O resultado positivo fica guardado na sessão
+// ("email_verified"): as próximas requisições não consultam o banco. Ao
+// trocar o e-mail do usuário, apague essa chave (sess.Delete("email_verified"))
+// para voltar a exigir a verificação. No-op com DB_ENABLED=false.
+func RequireVerifiedEmail(db *database.DB, store *session.Store, loginURL, noticeURL string) router.MiddlewareFunc {
+	login := RequireLogin(store, loginURL)
+	return func(next router.HandlerFunc) router.HandlerFunc {
+		return login(func(ctx *router.Context) {
+			if !auth.IsDBEnabled() {
+				next(ctx)
+				return
+			}
+			v, _ := ctx.Get("session")
+			sess, _ := v.(*session.Session)
+			if sess == nil {
+				next(ctx)
+				return
+			}
+			if ok, _ := sess.Get("email_verified"); ok == true {
+				next(ctx)
+				return
+			}
+			user, err := auth.GetUser(db, store, ctx.Request)
+			if err != nil || !auth.IsEmailVerified(db, user) {
+				http.Redirect(ctx.Writer, ctx.Request, noticeURL, http.StatusFound)
+				return
+			}
+			sess.Set("email_verified", true)
+			next(ctx)
+		})
 	}
 }
 

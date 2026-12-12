@@ -42,13 +42,21 @@ ContextProcessors e injeção automática de WebSocket.
 Herança via `{% extends %}`, blocos com `{% block %}`, inclusão com `{% include %}`.
 Funções globais: `{{ AppName }}`, `{{ Version }}`, `{{ Env }}`, `{{ Addr }}`, `{{ GoVersion }}`, `{{ url "nome" }}`, `{{ csrf_token }}`, `{{ statics "app" "path/arquivo.css" }}`.
 `statics` gera a URL com `?v=<hash do conteúdo>` (cache busting); os estáticos saem com gzip (`.gz` pré-comprimido ou cache em memória).
+`{{ vite "app" "src/app.tsx" }}` gera as tags do build do Vite (ou do servidor de desenvolvimento, com hot reload).
+Fragmentos: `render.For(app).Fragment(ctx, tmpl, bloco, data)` e `render.PartialBlock` renderizam só um bloco da página.
+
+### Frontend (React ou Vue — opcional)
+`core/inertia`: adaptador do protocolo Inertia.js v3 — páginas em React ou Vue com rotas, validação,
+autenticação e permissões no Go, sem API. `startapp <nome> --react|--vue` gera o app com Vite pronto.
+Erros e flash num cookie assinado (sem sessão), props lazy/opcionais/paralelas, versão dos assets pelo
+manifest do Vite e página inicial compatível com a CSP estrita. Apps sem a flag não mudam nem pagam nada.
 
 ### Middleware
-Recovery (panic), MaxBodySize, AllowedHosts, CORS, SecureHeaders (production, CSP configurável via `CSP_POLICY` no `.env` ou por rota com `CSPOverride`), RequireLogin (SSR), RequireAuth (JWT), RateLimit (por IP, IPv6 agrupado por /64, memória limitada), LocalhostOnly, compressão gzip.
+Recovery (panic), MaxBodySize, AllowedHosts, CORS, SecureHeaders (production, CSP configurável via `CSP_POLICY` no `.env` ou por rota com `CSPOverride`), RequireLogin (SSR), RequireVerifiedEmail, RequireAuth (JWT), RateLimit (por IP, IPv6 agrupado por /64, memória limitada), LocalhostOnly, compressão gzip.
 Timeouts do servidor configuráveis (`SERVER_*_TIMEOUT`) e prazo por rota (`ctx.SetWriteDeadline`).
 
 ### Security / CSRF
-CSRF automático em POST/PUT/PATCH/DELETE via cookie + field hidden ou header `X-CSRF-Token`,
+CSRF automático em POST/PUT/PATCH/DELETE via cookie + field hidden ou header `X-CSRF-Token` (ou `X-XSRF-TOKEN`, usado pelo Inertia/axios),
 mais checagem de origem (`Sec-Fetch-Site`/`Origin`, `http.CrossOriginProtection`).
 
 ### Security / Session
@@ -58,6 +66,8 @@ Sessões em memória ou Redis (`SESSION_DRIVER=redis` — sobrevivem a deploy e 
 Model `auth.User` com hash Argon2id+pepper, Login/Logout por sessão, tokens assinados para APIs (revogação em memória ou Redis; trocar a senha invalida os tokens do usuário).
 Campo de login escolhido no `.env`: `AUTH_LOGIN_FIELD=username` (padrão) ou `email`; sem a variável, vale a tag `kyrux:"login"` do model.
 `Email *string` — opcional quando não é o campo de login; permite `NULL` sem violar índice `UNIQUE`.
+Recuperação de senha e verificação de e-mail por links assinados (sem tabela de tokens): o link de nova senha
+é de uso único e trocar a senha encerra as sessões do usuário (`Store.DeleteForKey`).
 
 ### Security / Crypton
 Argon2id para senhas, AES-256-GCM para campos sensíveis, HMAC-SHA256 para assinaturas.
@@ -140,6 +150,10 @@ nível e formato (text/json) pelo `.env`.
 `core/httpclient`: URL base, timeout, token, retries com backoff (só em
 métodos idempotentes), JSON, clientes nomeados no `.env` e `Fake` para testes.
 
+### Tarefas concorrentes
+`core/task`: `All`, `Both`, `Three` e `Map` (com limite) — rodam funções ao mesmo tempo, o primeiro erro
+cancela as outras e `panic` vira erro.
+
 ### Testes
 `core/kyruxtest`: cliente em memória com cookies e CSRF automáticos,
 asserções (`AssertOK`, `AssertSee`, `AssertJSON`…), `LoginAs`, SQLite
@@ -212,6 +226,7 @@ seção 28 do `USE.md`.
 ### Realtime
 WebSocket invisível — atualiza DOM sem JS manual via `fw.Realtime.Replace/Append/Prepend/Remove`
 (broadcast global) e variantes `*For` com escopo de sessão para conteúdo por usuário.
+`fw.Realtime.Event(nome, data)` dispara `kyrux:<nome>` no `window` — para avisar React, Vue ou JS comum.
 Ping/pong automático e reconexão com backoff no cliente.
 Com `REALTIME_DRIVER=redis`, as atualizações passam por pub/sub e chegam aos clientes de todas as réplicas.
 
@@ -240,6 +255,7 @@ comandos do próprio projeto via `go run main.go <comando>`.
 
 ```bash
 go run main.go startapp <nome>      # cria estrutura de app em apps/<nome>/
+go run main.go startapp <nome> --react   # app com páginas React (Inertia + Vite); --vue para Vue
 go run main.go removeapp <nome>     # remove app e desfaz registro (com confirmação)
 go run main.go makemigrations       # gera SQL a partir dos models (apps/*/models/ + auth)
 go run main.go migrate              # aplica migrations pendentes em database/migrations/

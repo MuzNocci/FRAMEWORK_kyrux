@@ -111,3 +111,45 @@ func TestForSemSessaoEhNoOp(t *testing.T) {
 		t.Errorf("ReplaceFor com sessionID vazio vazou como broadcast: recebeu %q", m.Target)
 	}
 }
+
+// TestEvent garante o formato kyrux:event e o escopo por sessão de EventFor.
+func TestEvent(t *testing.T) {
+	hub := NewHub(events.NewBus())
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	alice := dial(t, wsURL, "sess-alice")
+	defer alice.Close(websocket.StatusNormalClosure, "")
+	bob := dial(t, wsURL, "")
+	defer bob.Close(websocket.StatusNormalClosure, "")
+	waitClients(t, hub, 2)
+
+	hub.EventFor("sess-alice", "saldo", map[string]int{"valor": 10})
+	hub.EventFor("", "privado", nil) // no-op
+	hub.Event("pedidos", nil)
+
+	read := func(c *websocket.Conn) map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if m := read(alice); m["type"] != "kyrux:event" || m["name"] != "saldo" || m["data"].(map[string]any)["valor"] != float64(10) {
+		t.Fatalf("alice: %v", m)
+	}
+	if m := read(alice); m["name"] != "pedidos" {
+		t.Fatalf("alice: %v", m)
+	}
+	if m := read(bob); m["name"] != "pedidos" {
+		t.Fatalf("bob devia receber só o broadcast: %v", m)
+	}
+}

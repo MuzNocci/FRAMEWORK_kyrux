@@ -159,6 +159,12 @@ func (b *redisBackend) removeFromKey(key, id string) error {
 	return b.rdb.ZRem(ctx, redisKeyPrefix+key, id).Err()
 }
 
+func (b *redisBackend) idsForKey(key string) ([]string, error) {
+	ctx, cancel := opCtx()
+	defer cancel()
+	return b.rdb.ZRange(ctx, redisKeyPrefix+key, 0, -1).Result()
+}
+
 func toAny(ss []string) []any {
 	out := make([]any, len(ss))
 	for i, s := range ss {

@@ -21,6 +21,7 @@ const (
 	baseCookieName = "kyrux_csrf"
 	fieldName      = "kyrux_csrf_token"
 	headerName     = "X-CSRF-Token"
+	xsrfHeaderName = "X-XSRF-TOKEN" // enviado pelo cliente do Inertia (lê o cookie XSRFCookieName)
 	tokenLen       = 32
 	rawKey         = "csrf_raw"   // token bruto (cookie) — colocado pelo middleware
 	contextKey     = "csrf_token" // token assinado — computado lazy e cacheado por request
@@ -108,6 +109,13 @@ func secretKey() []byte {
 	return mac.Sum(nil)
 }
 
+// XSRFCookieName é o cookie legível por JavaScript com o token assinado,
+// escrito pelo adaptador Inertia (core/inertia): o cliente HTTP do Inertia o
+// lê e devolve no cabeçalho X-XSRF-TOKEN, aceito por este middleware como o
+// X-CSRF-Token. Contém o mesmo valor de {{ csrf_token }} — o cookie bruto
+// continua HttpOnly.
+const XSRFCookieName = "XSRF-TOKEN"
+
 // FieldName devolve o nome do campo hidden usado para submeter o token CSRF
 // em formulários — use para montar forms fora do engine de templates padrão
 // (ex: `<input type="hidden" name="` + csrf.FieldName() + `" value="...">`).
@@ -181,6 +189,9 @@ func Middleware(next router.HandlerFunc) router.HandlerFunc {
 			}
 			if submitted == "" {
 				submitted = ctx.Request.Header.Get(headerName)
+			}
+			if submitted == "" {
+				submitted = ctx.Request.Header.Get(xsrfHeaderName)
 			}
 			if !valid(raw, submitted) {
 				falha(ctx, http.StatusForbidden, "403 Forbidden — CSRF token inválido ou ausente")

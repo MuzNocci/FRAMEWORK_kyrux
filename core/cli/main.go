@@ -31,7 +31,17 @@ func Run(args []string) {
 		appName := strings.ToLower(args[1])
 		switch command {
 		case "startapp":
-			if err := startApp(appName); err != nil {
+			frontend, err := parseStartAppFlags(args[2:])
+			if err == nil && frontend != "" {
+				if !validAppName.MatchString(appName) {
+					err = fmt.Errorf("nome inválido %q: use letras minúsculas, números e _ (começando por letra)", appName)
+				} else {
+					err = startFrontendApp(appName, frontend)
+				}
+			} else if err == nil {
+				err = startApp(appName)
+			}
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "erro: %v\n", err)
 				os.Exit(1)
 			}
@@ -124,6 +134,8 @@ func printUsage() {
 	fmt.Println()
 	fmt.Println("comandos:")
 	fmt.Println("  startapp  <nome>              cria um novo app")
+	fmt.Println("  startapp  <nome> --react      cria um app com páginas React (Inertia + Vite)")
+	fmt.Println("  startapp  <nome> --vue        cria um app com páginas Vue (Inertia + Vite)")
 	fmt.Println("  removeapp <nome>              remove um app existente")
 	fmt.Println("  migrate                       aplica migrações pendentes em database/migrations/")
 	fmt.Println("  makemigrations                gera migration SQL a partir dos models em apps/*/models/")
@@ -245,6 +257,7 @@ func removeApp(name string) error {
 	if err := removeFromInstalled(name); err != nil {
 		return fmt.Errorf("atualizar %s: %w", installedFile, err)
 	}
+	_ = airExclude(filepath.ToSlash(filepath.Join(base, "frontend")), false)
 
 	fmt.Printf("app '%s' removido.\n", name)
 	return nil

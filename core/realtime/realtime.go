@@ -101,6 +101,45 @@ func (h *Hub) PrependTextFor(sessionID, target, text string) {
 	h.sendDOMFor(sessionID, target, text, "prepend-text")
 }
 
+// ── eventos para o frontend (React/Vue/Svelte ou JS próprio) ─────────────────
+
+type eventMsg struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+	Data any    `json:"data,omitempty"`
+}
+
+func (h *Hub) sendEvent(key, name string, data any) {
+	b, err := json.Marshal(eventMsg{Type: "kyrux:event", Name: name, Data: data})
+	if err != nil {
+		log.Printf("realtime: marshal error: %v", err)
+		return
+	}
+	h.deliver(key, b)
+	h.relayOut(key, b)
+}
+
+// Event avisa todas as páginas abertas que algo aconteceu. No navegador, o
+// live.js dispara window "kyrux:<name>" (CustomEvent, com data em detail):
+//
+//	fw.Realtime.Event("pedidos", map[string]any{"id": p.ID})
+//
+//	// React/Vue com Inertia: recarrega só a prop "pedidos"
+//	window.addEventListener("kyrux:pedidos", () => router.reload({ only: ["pedidos"] }))
+//
+// É BROADCAST GLOBAL: data vai para todos os clientes — nunca coloque dados
+// privados; para um usuário só, use EventFor.
+func (h *Hub) Event(name string, data any) { h.sendEvent("", name, data) }
+
+// EventFor envia o evento só às conexões da sessão indicada. sessionID vazio
+// é no-op.
+func (h *Hub) EventFor(sessionID, name string, data any) {
+	if sessionID == "" {
+		return
+	}
+	h.sendEvent(sessionID, name, data)
+}
+
 type Hub struct {
 	mu             sync.RWMutex
 	clients        map[string]*Client

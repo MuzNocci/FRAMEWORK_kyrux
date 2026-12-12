@@ -51,6 +51,9 @@ Criado por Müller Nocciolli · [framework.kyrux.com.br/docs](https://framework.
 42. [Fila: Encadeamento e Tarefas Falhas](#42-fila-encadeamento-e-tarefas-falhas)
 43. [Cliente HTTP](#43-cliente-http)
 44. [Testes (kyruxtest)](#44-testes-kyruxtest)
+45. [Frontend com React ou Vue (Inertia + Vite)](#45-frontend-com-react-ou-vue-inertia--vite)
+46. [Tarefas concorrentes (core/task)](#46-tarefas-concorrentes-coretask)
+47. [Recuperação de senha e verificação de e-mail](#47-recuperação-de-senha-e-verificação-de-e-mail)
 
 ---
 
@@ -318,6 +321,15 @@ Gera automaticamente:
 - `apps/<nome>/statics/styles/exemplo.css` — estilos da página de exemplo
 - Pasta `statics/styles/`
 - Registra em `InstalledApps` e adiciona o import automaticamente
+
+Com `--react` ou `--vue`, o app nasce com páginas em React ou Vue servidas
+pelo adaptador Inertia e o build do Vite (frontend opcional — veja a
+[seção 45](#45-frontend-com-react-ou-vue-inertia--vite)):
+
+```bash
+go run main.go startapp painel --react
+go run main.go startapp loja --vue
+```
 
 ### Remover um app
 
@@ -698,6 +710,10 @@ O Kyrux usa herança de templates no estilo Django. Os templates ficam em `apps/
 | `{% block "nome" %}...{% endblock "nome" %}` | Define/sobrescreve um bloco |
 | `{% include "partials/nav.html" %}` | Inclui um template parcial   |
 
+Blocos podem ficar dentro de outros blocos no template filho: o de fora
+substitui o do pai, e os de dentro podem ser renderizados sozinhos
+(veja fragmentos abaixo).
+
 ### Renderizar fragmento (para Realtime)
 
 ```go
@@ -705,6 +721,40 @@ html, err := render.Partial("blog", "partials/lista.html", map[string]any{
     "posts": posts,
 })
 ```
+
+### Renderizar só um bloco (fragmento de template)
+
+Um bloco de uma página pode ser renderizado sozinho, sem o resto do layout.
+Assim a lista da página e a atualização da lista (via Realtime, ou numa
+resposta a `fetch`) usam o mesmo template, sem um `partials/` separado:
+
+```html
+{% extends "base.html" %}
+{% block "conteudo" %}
+  <h1>Pedidos</h1>
+  <ul id="lista-pedidos">{% block "lista" %}{{ range .pedidos }}<li>{{ .Nome }}</li>{{ end }}{% endblock "lista" %}</ul>
+{% endblock "conteudo" %}
+```
+
+```go
+// só o bloco, como resposta HTTP (sem o script de live reload)
+render.For("loja").Fragment(ctx, "pedidos.html", "lista", map[string]any{"pedidos": pedidos})
+
+// só o bloco, como string — ex.: para o Realtime
+html, err := render.PartialBlock("loja", "pedidos.html", "lista", data)
+fw.Realtime.Replace("lista-pedidos", html)
+```
+
+### Assets do Vite (`{{ vite }}`)
+
+```html
+{{ vite "painel" "src/app.tsx" }}
+```
+
+Em desenvolvimento (com `npm run dev`), aponta para o servidor do Vite com
+hot reload. Em produção, gera as tags do CSS, do JS e os `modulepreload` a
+partir do manifest do build. Usado pelos apps React/Vue (seção 45), mas
+serve para qualquer template.
 
 ### Context Processors — variáveis globais nos templates
 
@@ -876,6 +926,11 @@ fetch('/api/posts/', {
 });
 ```
 
+O middleware também aceita o token no cabeçalho `X-XSRF-TOKEN`. É o que o
+cliente do Inertia (e o axios) envia, lendo do cookie `XSRF-TOKEN` que o
+adaptador `core/inertia` grava. Nos apps React/Vue (seção 45) não há nada
+a configurar.
+
 ### Isentar rotas de API (Bearer token)
 
 APIs autenticadas por JWT (`RequireAuth`) não usam cookies — isente o prefixo
@@ -923,6 +978,7 @@ Registrados no `bootstrap` — já ativos por padrão:
 | `CORS(origins)` | `r.Use(secmiddleware.CORS(...))` | Cabeçalhos CORS para as origens permitidas |
 | `RequireAuth(a)` | por rota ou global | Exige Bearer token JWT — APIs stateless |
 | `RequireLogin(store, url)` | por rota ou global | Exige sessão ativa — views SSR; redireciona para `url` se não autenticado |
+| `RequireVerifiedEmail(db, store, loginURL, avisoURL)` | por rota ou grupo | `RequireLogin` + e-mail confirmado; senão redireciona para `avisoURL` (seção 47) |
 | `RateLimit(max, janela)` | por rota (recomendado no login) | Máximo de `max` requisições por IP por janela; excedentes recebem 429 |
 | `LocalhostOnly` | por rota (ex: dashboards internos) | 403 para qualquer IP que não seja loopback — é o que protege `/kyrux/debug/` |
 | `MaxBodySize(n)` | por rota, além do global de 32MB | Limite específico menor (ou maior) para uma rota (ex: upload) |
@@ -1973,6 +2029,9 @@ val, ok := sess.Get("chave")
 
 // Remover sessão
 fw.Sessions.Delete(sess.ID)
+
+// Encerrar todas as sessões de um usuário (ex.: depois de trocar a senha)
+n := fw.Sessions.DeleteForKey("user:" + strconv.FormatInt(user.ID, 10))
 ```
 
 > Para autenticação com `auth.User`, use `auth.Login` e `auth.Logout` — veja a seção [15. Autenticação](#15-autenticação).
@@ -2343,6 +2402,24 @@ fw.Realtime.AppendFor(s.ID, "notificacoes", html)
 fw.Realtime.RemoveFor(s.ID, "alerta")
 fw.Realtime.ReplaceTextFor(s.ID, "contador", "3") // textContent — seguro p/ conteúdo do usuário
 ```
+
+### Eventos para o JavaScript da página
+
+`Event` não mexe no DOM: dispara um evento `kyrux:<nome>` no `window` de
+cada aba conectada. Use para avisar código do frontend (React, Vue ou JS
+comum) de que algo mudou:
+
+```go
+fw.Realtime.Event("pedidos", map[string]any{"id": p.ID}) // todas as abas
+fw.Realtime.EventFor(s.ID, "saldo", nil)                  // só as abas da sessão
+```
+
+```js
+window.addEventListener("kyrux:pedidos", (e) => console.log(e.detail.id));
+```
+
+> Como `Replace`, `Event` é broadcast: não envie dados privados nele — use
+> `EventFor`, ou mande só o aviso e deixe a página buscar os dados.
 
 ### 3. Broadcast via EventBus
 
@@ -4418,6 +4495,347 @@ fake.Requests() // o que foi enviado
 
 ---
 
+## 45. Frontend com React ou Vue (Inertia + Vite)
+
+Páginas em React ou Vue com as rotas, a validação, a autenticação e as
+permissões no Go — sem escrever API e sem roteador no frontend. Usa o
+protocolo do [Inertia.js](https://inertiajs.com) (v3) e o build do
+[Vite](https://vite.dev).
+
+**É opcional e por app.** Apps com `html/template` continuam iguais e não
+pagam nada: o adaptador só roda nas rotas que chamam `in.Render`, e o
+helper `{{ vite }}` só lê o manifest de quem o usa.
+
+### Criar o app
+
+```bash
+go run main.go startapp painel --react   # ou --vue
+cd apps/painel/frontend && npm install
+```
+
+Gera:
+
+```
+apps/painel/
+├── routes.go              ← grupo /painel com in.Middleware
+├── views/views.go         ← adaptador, página Home e um formulário com validação
+├── templates/app.html     ← template raiz: {{ vite ... }} + {{ .inertia }}
+├── .gitignore             ← frontend/node_modules e statics/build/hot
+└── frontend/
+    ├── package.json       ← vite, @inertiajs/react (ou vue3), react (ou vue)
+    ├── vite.config.ts     ← build em ../statics/build, base /statics/painel/build/
+    ├── tsconfig.json
+    └── src/
+        ├── app.tsx        ← createInertiaApp; cada página vira um chunk
+        ├── app.css
+        └── pages/Home.tsx ← (Home.vue no --vue)
+```
+
+O comando também registra o app em `core/apps/installed.go` e põe
+`apps/painel/frontend` no `exclude_dir` do Air (`node_modules` não
+reinicia o servidor Go). `removeapp` desfaz os dois.
+
+### Desenvolvimento e produção
+
+| Situação | Comando | O que o `{{ vite }}` gera |
+|---|---|---|
+| Desenvolvimento (`DEBUG=true`) | `npm run dev` (ao lado do `air`) | scripts do servidor do Vite (`localhost:5173`), com hot reload e Fast Refresh do React |
+| Produção | `npm run build` | `<link>` do CSS, `<link rel="modulepreload">` e `<script type="module">` com os arquivos com hash de `statics/build` |
+
+O `npm run dev` grava `statics/build/hot` com o endereço do Vite e o apaga
+ao parar. Em produção esse arquivo é ignorado mesmo que tenha ficado no
+disco: um `hot` esquecido nunca desvia os assets para `localhost`.
+
+Para publicar, rode `npm run build` antes do deploy (ou no Dockerfile) e
+envie `apps/<app>/statics/build` junto. Sem build, a página responde 500
+com a instrução de rodar `npm run build`.
+
+### O lado do Go
+
+```go
+import "kyrux/core/inertia"
+
+var in = inertia.New(inertia.Config{App: "painel"}).
+    Share(func(ctx *router.Context) inertia.Props {
+        return inertia.Props{"ano": time.Now().Year()} // em todas as páginas
+    })
+
+func Register(r *router.Router, fw *bootstrap.Framework) {
+    router.Include(r, []router.URLPattern{
+        router.Group("/painel", []router.URLPattern{
+            router.Get("/", Dashboard(fw), "painel_home"),
+            router.Post("/pedidos/", CriarPedido(fw), "painel_pedido_criar"),
+        }, in.Middleware, secmiddleware.RequireLogin(fw.Sessions, "/login/")),
+    })
+}
+
+func Dashboard(fw *bootstrap.Framework) router.HandlerFunc {
+    return func(ctx *router.Context) {
+        in.Render(ctx, "Dashboard", inertia.Props{   // frontend/src/pages/Dashboard.tsx
+            "titulo":  "Painel",
+            "pedidos": func() any { return buscarPedidos(fw.DB.Use()) }, // só roda se for enviada
+        })
+    }
+}
+```
+
+`Config`:
+
+| Campo | Padrão | Para quê |
+|---|---|---|
+| `App` | — (obrigatório) | app dos templates e do build do Vite |
+| `RootView` | `app.html` | template raiz em `apps/<App>/templates` |
+| `ID` | `app` | id do elemento onde o frontend monta |
+| `Version` | hash do manifest | versão dos assets; muda a cada `npm run build` |
+
+O template raiz recebe `{{ .inertia }}` (o JSON da página e o `<div>` raiz)
+e `{{ .page }}` (para meta tags, ex.: `{{ .page.Component }}`):
+
+```html
+<head>
+  <title>{{ .page.Component }} | Painel</title>
+  {{ vite "painel" "src/app.tsx" }}
+</head>
+<body>{{ .inertia }}</body>
+```
+
+### Props
+
+| Valor | Quando é calculado |
+|---|---|
+| valor comum | sempre |
+| `func() any` ou `func() (any, error)` | só se a prop for enviada (fica de fora numa recarga parcial que não a pede) |
+| `inertia.Optional(func() any)` | só quando pedida pelo nome em `router.reload({ only: [...] })` |
+| `inertia.Always(v)` | sempre, mesmo numa recarga parcial que não a pediu |
+| `inertia.Parallel(func(ctx) (any, error))` | junto com as outras `Parallel`, ao mesmo tempo |
+
+```go
+in.Render(ctx, "Relatorio", inertia.Props{
+    // as três consultas rodam em paralelo: a página espera só a mais lenta
+    "vendas":  inertia.Parallel(func(c context.Context) (any, error) { return vendas(c) }),
+    "estoque": inertia.Parallel(func(c context.Context) (any, error) { return estoque(c) }),
+    "metas":   inertia.Parallel(func(c context.Context) (any, error) { return metas(c) }),
+    "detalhes": inertia.Optional(func() any { return detalhesPesados() }),
+})
+```
+
+Toda página recebe a prop `errors` (`{}` quando não há erros).
+
+### Formulários, erros e mensagens
+
+```go
+func CriarPedido(fw *bootstrap.Framework) router.HandlerFunc {
+    return func(ctx *router.Context) {
+        var f PedidoForm
+        if errs := ctx.Validate(&f); errs != nil {
+            inertia.BackWithErrors(ctx, errs, "/painel/") // volta; form.errors no frontend
+            return
+        }
+        // ... salvar ...
+        inertia.Flash(ctx, "success", "Pedido criado.")
+        inertia.Redirect(ctx, "/painel/") // 303 depois de POST/PUT/PATCH/DELETE
+    }
+}
+```
+
+| Função | Faz |
+|---|---|
+| `inertia.Redirect(ctx, url)` | redirect (303 em métodos que não são GET/HEAD) |
+| `inertia.Back(ctx, fallback)` | volta para o `Referer` do mesmo host, ou para `fallback` |
+| `inertia.Location(ctx, url)` | visita completa (409 + `X-Inertia-Location`), ex.: sair para um site externo |
+| `inertia.Flash(ctx, chave, msg)` | mensagem para a próxima página, em `page.flash` |
+| `inertia.WithErrors(ctx, errs)` | erros de validação para a próxima página (o primeiro de cada campo) |
+| `inertia.BackWithErrors(ctx, errs, fallback)` | `WithErrors` + `Back` |
+| `inertia.IsInertia(ctx)` | a requisição veio do cliente Inertia? |
+
+No frontend, `useForm` envia o formulário, mostra `form.errors` e
+`usePage().flash`:
+
+```tsx
+const form = useForm({ nome: "", email: "" });
+const { flash } = usePage();
+form.post("/painel/contato/", { onSuccess: () => form.reset() });
+```
+
+**CSRF:** nada a fazer. A primeira resposta grava o cookie `XSRF-TOKEN`
+(token assinado, sem `HttpOnly`), o cliente Inertia o devolve no
+cabeçalho `X-XSRF-TOKEN` e o middleware de CSRF aceita esse cabeçalho.
+
+### Recarga parcial e eventos do servidor
+
+```ts
+router.reload({ only: ["pedidos"] }); // o servidor calcula só "pedidos"
+```
+
+Com o Realtime ligado, uma view ou tarefa pode avisar as páginas abertas:
+
+```go
+fw.Realtime.Event("pedidos", nil)            // todas as abas
+fw.Realtime.EventFor(sess.ID, "saldo", nil)  // só as abas daquela sessão
+```
+
+```ts
+window.addEventListener("kyrux:pedidos", () => router.reload({ only: ["pedidos"] }));
+```
+
+### `{{ vite }}` sem Inertia
+
+O helper também serve para um pouco de JS num template comum (um gráfico,
+um editor), sem Inertia:
+
+```html
+{{ vite "blog" "src/editor.ts" }}
+```
+
+Em Go: `render.ViteTags(app, entradas...)` e `render.ViteVersion(app)`.
+
+### Diferenças em relação ao Laravel Go
+
+Todas sem custo nas rotas que não usam Inertia:
+
+| | Laravel Go | Kyrux |
+|---|---|---|
+| Erros e flash | gravados na sessão (leitura e escrita a cada envio) | cookie assinado (HMAC) de uso único — sem sessão e sem banco |
+| Props independentes | resolvidas uma após a outra | `inertia.Parallel` resolve ao mesmo tempo |
+| Versão dos assets | configurada à mão | hash do manifest do Vite, calculado uma vez por build |
+| Página inicial | `<script>` com o JSON | `<script type="application/json">` — funciona com a CSP estrita padrão, sem nonce |
+| Flash | junto das props | em `page.flash`, fora do histórico do navegador (voltar não repete a mensagem) |
+| Eventos do servidor | — | `fw.Realtime.Event` → `kyrux:<nome>` no `window` |
+
+Custo medido: `BenchmarkRenderJSON` (uma resposta JSON de navegação com
+props compartilhadas) ≈ 3,7 µs/op e 30 alocações.
+
+---
+
+## 46. Tarefas concorrentes (core/task)
+
+`core/task` roda funções ao mesmo tempo e espera todas — para uma view que
+precisa de várias consultas independentes. A primeira que falhar cancela
+o `context` das outras, e um `panic` vira erro (`*task.PanicError`, com a
+pilha) em vez de derrubar o processo.
+
+```go
+import "kyrux/core/task"
+
+// Funções com o mesmo formato
+var pedidos []Pedido
+var total int64
+err := task.All(ctx.Request.Context(),
+    func(c context.Context) (err error) { pedidos, err = buscarPedidos(c); return },
+    func(c context.Context) (err error) { total, err = contarClientes(c); return },
+)
+
+// Dois ou três resultados de tipos diferentes
+pedidos, total, err := task.Both(ctx.Request.Context(), buscarPedidos, contarClientes)
+a, b, c, err := task.Three(ctx.Request.Context(), fa, fb, fc)
+
+// Uma lista, no máximo 8 de cada vez, resultados na ordem da entrada
+precos, err := task.Map(ctx.Request.Context(), produtos, 8,
+    func(c context.Context, p Produto) (float64, error) { return cotar(c, p) })
+```
+
+| Função | Retorno |
+|---|---|
+| `task.All(ctx, fns...)` | `error` — o primeiro erro |
+| `task.Both[A, B](ctx, fa, fb)` | `(A, B, error)` |
+| `task.Three[A, B, C](ctx, fa, fb, fc)` | `(A, B, C, error)` |
+| `task.Map[T, R](ctx, itens, limite, fn)` | `([]R, error)` — `limite <= 0` = sem limite |
+
+A última função roda na goroutine de quem chamou (uma goroutine a menos).
+Custo de `All` com duas funções: ≈ 0,7 µs. As props `inertia.Parallel`
+usam `task.All`.
+
+---
+
+## 47. Recuperação de senha e verificação de e-mail
+
+Os dois fluxos usam links assinados: `id.validade.assinatura`, com chave
+derivada do `SECRET_KEY` e uma chave diferente para cada finalidade. Não
+há tabela de tokens para limpar:
+
+- **o link de nova senha é de uso único:** a assinatura inclui o hash da
+  senha atual, então trocar a senha invalida o link (e os outros links
+  enviados antes);
+- **o link de verificação vale só para o e-mail para o qual foi enviado:**
+  se o usuário trocar de e-mail, o link antigo não confirma o novo.
+
+### Recuperação de senha
+
+```go
+// POST /senha/esqueci/
+func EsqueciSenha(fw *bootstrap.Framework) router.HandlerFunc {
+    return func(ctx *router.Context) {
+        email := ctx.Form("email")
+        err := auth.SendPasswordResetLink(ctx.Request.Context(), fw.DB.Use(), fw.Mail, email,
+            func(token string) string {
+                return "https://meusite.com.br/senha/nova/?token=" + token
+            })
+        if err != nil {
+            log.Printf("reset de senha: %v", err) // falha de envio; não mostre ao visitante
+        }
+        // mesma resposta exista ou não a conta (não revela quais e-mails têm cadastro)
+        render.For("contas").Render(ctx, "senha_enviada.html", nil)
+    }
+}
+
+// GET /senha/nova/?token=... — mostra o formulário se o link for válido
+if _, err := auth.UserFromPasswordResetToken(fw.DB.Use(), ctx.Query("token")); err != nil {
+    // auth.ErrInvalidToken ou auth.ErrLinkExpired
+}
+
+// POST /senha/nova/
+u, err := auth.ResetPassword(fw.DB.Use(), fw.Sessions, ctx.Form("token"), ctx.Form("senha"))
+```
+
+`ResetPassword` grava a nova senha (Argon2id + pepper) e encerra todas as
+sessões abertas do usuário (`fw.Sessions.DeleteForKey`). Use
+`secmiddleware.RateLimit` nas duas rotas de POST.
+
+### Verificação de e-mail
+
+A confirmação fica numa tabela própria, `email_verifications` — a tabela
+`users` não muda. Gere a migration uma vez:
+
+```bash
+go run main.go makemigrations && go run main.go migrate
+```
+
+```go
+// depois do cadastro
+auth.SendEmailVerificationLink(ctx.Request.Context(), fw.Mail, user,
+    func(token string) string { return "https://meusite.com.br/email/confirmar/?token=" + token })
+
+// GET /email/confirmar/?token=...
+if _, err := auth.VerifyEmail(fw.DB.Use(), ctx.Query("token")); err != nil { ... }
+
+// exigir e-mail confirmado num grupo de rotas
+router.Group("/conta", rotas,
+    secmiddleware.RequireVerifiedEmail(fw.DB.Use(), fw.Sessions, "/login/", "/email/pendente/"))
+```
+
+`RequireVerifiedEmail` inclui o `RequireLogin`. Ele consulta o banco uma
+vez e guarda o resultado na sessão (`email_verified`). Se o usuário trocar
+de e-mail, apague essa chave da sessão e envie um novo link.
+
+| Função | Faz |
+|---|---|
+| `auth.PasswordResetToken(u)` | gera o token de nova senha |
+| `auth.SendPasswordResetLink(ctx, db, sender, email, link)` | envia o link; `nil` também quando o e-mail não existe |
+| `auth.UserFromPasswordResetToken(db, token)` | valida o link e devolve o usuário |
+| `auth.ResetPassword(db, store, token, senha)` | troca a senha e encerra as sessões (`store` pode ser `nil`) |
+| `auth.EmailVerificationToken(u)` | gera o token de verificação |
+| `auth.SendEmailVerificationLink(ctx, sender, u, link)` | envia o link de confirmação |
+| `auth.VerifyEmail(db, token)` | confirma o e-mail do link |
+| `auth.MarkEmailVerified(db, u)` | marca como confirmado sem link (ex.: login social) |
+| `auth.IsEmailVerified(db, u)` | `true` se o e-mail **atual** foi confirmado |
+
+Personalização: `auth.PasswordResetTTL` (60 min), `auth.EmailVerificationTTL`
+(24 h), `auth.PasswordResetMessage` e `auth.EmailVerificationMessage`
+(funções que montam o `mail.Message`). O remetente vem de `MAIL_FROM` (ou
+`MAIL_USER`).
+
+---
+
 ## Referência Rápida
 
 ### Context — todos os métodos
@@ -4556,6 +4974,13 @@ auth.Logout(store, r, w)                           // remove sessão + expira co
 auth.GetUser(db, store, r)                         // (*User, error)
 auth.NextURL(r, fallback)                          // string — lê ?next=, valida open redirect
 
+// Recuperação de senha e verificação de e-mail (seção 47)
+auth.SendPasswordResetLink(ctx, db, sender, email, link) // error
+auth.ResetPassword(db, store, token, novaSenha)          // (*User, error)
+auth.SendEmailVerificationLink(ctx, sender, user, link)  // error
+auth.VerifyEmail(db, token)                              // (*User, error)
+auth.IsEmailVerified(db, user)                           // bool
+
 // JWT
 fw.Auth.GenerateToken(userID, ttl)  // (string, error)
 fw.Auth.ValidateToken(token)        // (*Claims, error)
@@ -4575,6 +5000,8 @@ fw.Realtime.Append("target", html)    // adiciona ao final
 fw.Realtime.Prepend("target", html)   // adiciona ao início
 fw.Realtime.Remove("target")          // remove o elemento
 fw.Realtime.Broadcast("evento", data) // publica no EventBus
+fw.Realtime.Event("nome", data)       // evento kyrux:nome no window de todas as abas
+fw.Realtime.EventFor(sessID, "nome", data)
 ```
 
 ### EventBus — todos os métodos
@@ -4612,6 +5039,13 @@ render.AddDefaultProcessor(func(ctx *router.Context) map[string]any {
 
 // Renderizar fragmento para string (usado com Realtime)
 html, err := render.Partial("appName", "partials/lista.html", data)
+
+// Só um bloco de um template
+render.For("app").Fragment(ctx, "pagina.html", "bloco", data)
+html, err = render.PartialBlock("app", "pagina.html", "bloco", data)
+
+// Assets do Vite
+tags, err := render.ViteTags("app", "src/app.tsx")
 ```
 
 ### Crypton — utilitários de segurança
@@ -4678,6 +5112,9 @@ val, ok := sess.Get("chave")
 
 // Encerrar sessão
 fw.Sessions.Delete(sess.ID)
+
+// Encerrar todas as sessões de um usuário
+fw.Sessions.DeleteForKey("user:42")
 ```
 
 ---

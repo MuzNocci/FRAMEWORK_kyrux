@@ -84,6 +84,8 @@ type backend interface {
 	// excedem maxPerKey (mais antigos primeiro), para remoção.
 	addToKey(key, id string, expires time.Time, maxPerKey int) ([]string, error)
 	removeFromKey(key, id string) error
+	// idsForKey devolve os ids de sessão ligados à chave do usuário.
+	idsForKey(key string) ([]string, error)
 }
 
 type Store struct {
@@ -250,6 +252,33 @@ func (s *Store) Delete(id string) {
 	s.mu.Lock()
 	s.deleteLocked(id)
 	s.mu.Unlock()
+}
+
+// DeleteForKey encerra todas as sessões ligadas à chave do usuário
+// ("user:<id>", a mesma de NewForKey) — use depois de trocar a senha, para
+// derrubar logins abertos em outros dispositivos. Devolve quantas apagou.
+func (s *Store) DeleteForKey(userKey string) int {
+	if userKey == "" {
+		return 0
+	}
+	if s.backend != nil {
+		ids, err := s.backend.idsForKey(userKey)
+		if err != nil {
+			log.Printf("session: falha ao listar sessões de %s: %v", userKey, err)
+			return 0
+		}
+		for _, id := range ids {
+			s.Delete(id)
+		}
+		return len(ids)
+	}
+	s.mu.Lock()
+	ids := append([]string(nil), s.byKey[userKey]...)
+	for _, id := range ids {
+		s.deleteLocked(id)
+	}
+	s.mu.Unlock()
+	return len(ids)
 }
 
 // Count devolve quantas sessões há no store em memória (total e anônimas).

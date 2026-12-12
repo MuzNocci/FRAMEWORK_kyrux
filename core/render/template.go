@@ -41,9 +41,7 @@ func preprocess(raw string) (content, parent string, err error) {
 			return "", "", fmt.Errorf("render: caminho inválido em extends: %q", parent)
 		}
 		raw = reExtends.ReplaceAllString(raw, "")
-		raw = reBlock.ReplaceAllStringFunc(raw, func(s string) string {
-			return `{{define "` + reBlock.FindStringSubmatch(s)[1] + `"}}`
-		})
+		raw = convertChildBlocks(raw)
 	} else {
 		raw = reBlock.ReplaceAllStringFunc(raw, func(s string) string {
 			return `{{block "` + reBlock.FindStringSubmatch(s)[1] + `" .}}`
@@ -66,6 +64,32 @@ func preprocess(raw string) (content, parent string, err error) {
 		return "", "", includeErr
 	}
 	return strings.TrimSpace(raw), parent, nil
+}
+
+// reBlockTag casa abertura e fechamento de bloco, na ordem em que aparecem.
+var reBlockTag = regexp.MustCompile(`\{%-?\s*(?:block\s+"([^"]+)"|endblock(?:\s+"[^"]*")?)\s*-?%\}`)
+
+// convertChildBlocks converte os blocos de um template filho (com extends):
+// os de primeiro nível viram {{define}} (substituem os do pai) e os
+// aninhados viram {{block}} — o Go não aceita define dentro de define, mas
+// aceita block, e assim um trecho interno da página continua com nome
+// próprio (para Fragment/PartialBlock).
+func convertChildBlocks(raw string) string {
+	depth := 0
+	return reBlockTag.ReplaceAllStringFunc(raw, func(tag string) string {
+		m := reBlockTag.FindStringSubmatch(tag)
+		if m[1] == "" { // endblock
+			if depth > 0 {
+				depth--
+			}
+			return `{{end}}`
+		}
+		depth++
+		if depth == 1 {
+			return `{{define "` + m[1] + `"}}`
+		}
+		return `{{block "` + m[1] + `" .}}`
+	})
 }
 
 func tmplRefs(content string) []string {
