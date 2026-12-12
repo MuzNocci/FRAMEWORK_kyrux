@@ -2374,10 +2374,10 @@ ligar manualmente: `fw.Realtime.EnableRedis(rdb, "kyrux:realtime")`.
 
 ## 18. Páginas de Erro
 
-> O app `apps/test` traz a página inicial do framework e um conjunto de
+> O app `apps/initial` traz a página inicial do framework e um conjunto de
 > páginas de erro prontas: `templates/errors/error.html` registrado com
 > `errors.Set` para todos os códigos (só em production). Visite
-> `/test/errors/` para ver cada uma. `errors.Codes()` e `errors.Info(code)`
+> `/initial/errors/` para ver cada uma. `errors.Codes()` e `errors.Info(code)`
 > dão a lista de códigos e o título/mensagem padrão de cada um. Para
 > personalizar, edite o template ou copie o padrão para o seu app.
 

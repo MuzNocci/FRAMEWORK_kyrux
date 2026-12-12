@@ -12,7 +12,7 @@ go build -o /tmp/kyrux-app . && /tmp/kyrux-app
 ```
 
 Use uma rota que faça query + template, como uma página real. A rota `/` do
-app `test` só renderiza template; para medir com banco, crie uma listagem no
+app `initial` só renderiza template; para medir com banco, crie uma listagem no
 seu app (ex.: `GET /produtos/` com `orm.FromDB[...]().Limit(20).All()`).
 
 ## 2. wrk

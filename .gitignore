@@ -19,10 +19,10 @@
 !/core/air/apps/.gitkeep
 /apps/*
 !/apps/.gitkeep
-# test é o único app que o framework em si traz pronto (página inicial e
+# initial é o único app que o framework em si traz pronto (página inicial e
 # páginas de erro) — todo o resto de /apps é específico de cada projeto
 # clonado a partir deste template, por isso continua ignorado.
-!/apps/test
+!/apps/initial
 *.exe
 *.exe~
 *.dll

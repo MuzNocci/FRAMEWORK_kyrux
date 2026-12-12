@@ -5,7 +5,7 @@
 {% block "content" %}
   <div class="status-badge"><span class="status-dot"></span> Servidor operacional</div>
   <h1>Bem-vindo ao<br><span class="highlight">Kyrux Framework</span></h1>
-  <p class="subtitle">Esta página vem do app <code>test</code> (<code>apps/test/templates/home.html</code>). Edite o template ou remova o app com <code>go run main.go removeapp test</code> quando o seu projeto tiver a própria página inicial.</p>
+  <p class="subtitle">Esta página vem do app <code>initial</code> (<code>apps/initial/templates/home.html</code>). Edite o template ou remova o app com <code>go run main.go removeapp initial</code> quando o seu projeto tiver a própria página inicial.</p>
   <div class="cards">
     <div class="card"><div class="card-icon">&#x26A1;</div><h3>SSR-First</h3><p>Renderização server-side com injeção automática de realtime.</p></div>
     <div class="card"><div class="card-icon">&#x1F4E1;</div><h3>Event-Driven</h3><p>EventBus interno desacoplado para comunicação entre módulos.</p></div>
@@ -20,7 +20,7 @@
   </div>
   <div class="actions">
     {{ if .debug }}<a href="/kyrux/debug/" class="btn btn-ghost">&#9881; Debug</a>{{ end }}
-    <a href="{{ url "test_errors" }}" class="btn btn-ghost">Páginas de erro</a>
+    <a href="{{ url "initial_errors" }}" class="btn btn-ghost">Páginas de erro</a>
     <a href="https://framework.kyrux.com.br/docs/" target="_blank" rel="noopener" class="btn btn-primary">Documentação &#8599;</a>
   </div>
 {% endblock "content" %}

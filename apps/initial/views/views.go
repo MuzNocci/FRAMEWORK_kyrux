@@ -1,4 +1,4 @@
-// Package views contém as views do app "test": a página inicial e as páginas
+// Package views contém as views do app "initial": a página inicial e as páginas
 // de erro do projeto. routes.go só mapeia caminho → handler.
 package views
 
@@ -12,7 +12,7 @@ import (
 	"strconv"
 )
 
-const app = "test"
+const app = "initial"
 
 // HomeView serve a página inicial (templates/home.html).
 func HomeView(fw *bootstrap.Framework) router.HandlerFunc {
@@ -28,7 +28,7 @@ func ErrorsIndexView(fw *bootstrap.Framework) router.HandlerFunc {
 	return func(ctx *router.Context) {
 		render.For(app).Render(ctx, "errors/index.html", map[string]any{
 			"codes": kyerrors.Codes(),
-			"base":  router.Resolve("test_errors"),
+			"base":  router.Resolve("initial_errors"),
 		})
 	}
 }
@@ -71,7 +71,7 @@ func writeErrorPage(w http.ResponseWriter, code int) {
 		"message": message,
 	})
 	if err != nil {
-		log.Printf("test: página de erro %d: %v", code, err)
+		log.Printf("initial: página de erro %d: %v", code, err)
 		http.Error(w, http.StatusText(code), code)
 		return
 	}

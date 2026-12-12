@@ -75,14 +75,14 @@ import (
 // Tem prioridade sobre testParamByType.
 var testParamByName = map[string]string{
 	// Exemplo: "id": "1", "slug": "meu-post"
-	"code": "404", // /test/errors/<code>/ — só aceita 400–599
+	"code": "404", // /initial/errors/<code>/ — só aceita 400–599
 }
 
 // testExpectStatus lista as rotas cuja resposta certa NÃO é 200 — as demais
 // contam qualquer status ≠ 200 como erro. A pré-visualização das páginas de
-// erro (app test) responde com o próprio código, como a página real faria.
+// erro (app initial) responde com o próprio código, como a página real faria.
 var testExpectStatus = map[string]int{
-	"/test/errors/<code>/": http.StatusNotFound,
+	"/initial/errors/<code>/": http.StatusNotFound,
 }
 
 // testParamByType substitui parâmetros pelo tipo detectado.
