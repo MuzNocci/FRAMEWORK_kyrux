@@ -261,7 +261,7 @@ Páginas de erro customizáveis. Debug page com stack trace em desenvolvimento.
 
 ### CLI
 Scaffolding, migrations, gerenciamento de usuários, seeders, agendador, fila e
-comandos do próprio projeto via `go run main.go <comando>`.
+comandos do próprio projeto via `krx <comando>`.
 `krx` (`cmd/krx`): cria projetos (`krx new`, `krx install`), atualiza o framework
 (`krx update`, `krx rollback`) e repassa os comandos do projeto.
 
@@ -269,22 +269,22 @@ comandos do próprio projeto via `go run main.go <comando>`.
 ## COMANDOS CLI
 
 ```bash
-go run main.go startapp <nome>      # cria estrutura de app em apps/<nome>/
-go run main.go startapp <nome> --react   # app com páginas React (Inertia + Vite); --vue para Vue
-go run main.go removeapp <nome>     # remove app e desfaz registro (com confirmação)
-go run main.go makemigrations       # gera SQL a partir dos models (apps/*/models/ + auth)
-go run main.go migrate              # aplica migrations pendentes em database/migrations/
-go run main.go createsuperuser      # cria usuário is_admin + is_staff interativamente
-go run main.go createuser           # cria usuário comum interativamente
-go run main.go removemigration 0003        # remove migration do disco
-go run main.go removemigration 0003 all    # executa down, remove do banco e do disco
-go run main.go benchmark            # roda os testes de performance e salva o resultado em benchmark/
-go run main.go makecommand <app> <nome>    # cria um comando de terminal do projeto
-go run main.go makeseeder <app> <nome>     # cria um seeder
-go run main.go seed [nome...]              # roda os seeders
-go run main.go schedule:list | schedule:run <nome> | schedule:work
-go run main.go queue:failed | queue:retry <id|all> | queue:forget <id> | queue:flush
-go run main.go help                        # lista tudo, inclusive os comandos do projeto
+krx startapp <nome>            # cria estrutura de app em apps/<nome>/
+krx startapp <nome> --react    # app com páginas React (Inertia + Vite); --vue para Vue
+krx removeapp <nome>           # remove app e desfaz registro (com confirmação)
+krx makemigrations             # gera SQL a partir dos models (apps/*/models/ + auth)
+krx migrate                    # aplica migrations pendentes em database/migrations/
+krx createsuperuser            # cria usuário is_admin + is_staff interativamente
+krx createuser                 # cria usuário comum interativamente
+krx removemigration 0003       # remove migration do disco
+krx removemigration 0003 all   # executa down, remove do banco e do disco
+krx benchmark                  # roda os testes de performance e salva o resultado em benchmark/
+krx makecommand <app> <nome>   # cria um comando de terminal do projeto
+krx makeseeder <app> <nome>    # cria um seeder
+krx seed [nome...]             # roda os seeders
+krx schedule:list | schedule:run <nome> | schedule:work
+krx queue:failed | queue:retry <id|all> | queue:forget <id> | queue:flush
+krx help                       # lista tudo, inclusive os comandos do projeto
 ```
 
 
@@ -484,7 +484,7 @@ Zero falhas em 200.000 requisições totais.
 
 > Números de uma medição pontual (hardware/carga da máquina influenciam o
 > resultado) — trate como ordem de grandeza, não benchmark oficial. Para
-> números reproduzíveis no seu próprio hardware: `go run main.go benchmark`
+> números reproduzíveis no seu próprio hardware: `krx benchmark`
 > (roda as 3 camadas de teste do framework e salva o resultado em `benchmark/`).
 
 

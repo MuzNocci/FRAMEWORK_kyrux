@@ -60,34 +60,32 @@ Criado por Müller Nocciolli · [framework.kyrux.com.br/docs](https://framework.
 
 ## 1. Início Rápido
 
-### Criar um projeto com o krx
-
-```bash
-curl -fsSL https://framework.kyrux.com.br/install.sh | sh   # instala o krx (uma vez)
-krx new meu-projeto                                         # ou --react / --vue
-cd meu-projeto && krx start
-```
-
-O `krx` baixa o framework, gera o `.env` com chaves novas, instala as
-dependências e o Air. Veja a [seção 48](#48-krx--instalar-e-atualizar-o-framework).
-Os passos abaixo são para quem prefere clonar o repositório.
-
 ### Pré-requisitos
 
 ```bash
 go 1.26.2+   # versão mínima exigida pelo go.mod do framework
 ```
 
-### Instalar o Air (hot reload — apenas uma vez)
+### Instalar o krx (apenas uma vez)
 
 ```bash
-go install github.com/air-verse/air@latest
+curl -fsSL https://framework.kyrux.com.br/install.sh | sh
 ```
+
+### Criar o projeto
+
+```bash
+krx new meu-projeto          # ou: krx new meu-projeto --react | --vue
+cd meu-projeto
+```
+
+O `krx` baixa o framework, gera o `.env` com chaves novas e instala as
+dependências e o Air (hot reload) — veja [krx](#48-krx--instalar-e-atualizar-o-framework).
 
 ### Iniciar o servidor
 
 ```bash
-go run main.go
+krx start
 ```
 
 O modo é detectado automaticamente pelo `.env`:
@@ -100,10 +98,15 @@ O modo é detectado automaticamente pelo `.env`:
 ### Criar o primeiro app
 
 ```bash
-go run main.go startapp blog
+krx startapp blog
 ```
 
 Isso cria a estrutura `apps/blog/`, registra o app em `InstalledApps` e já o importa automaticamente.
+
+> Todo `krx <comando>` é o mesmo que `go run main.go <comando>` (e
+> `krx start` é o `go run main.go`). Sem o krx, clone o repositório, copie
+> o `.env.example` para `.env`, instale o Air com
+> `go install github.com/air-verse/air@latest` e use `go run main.go`.
 
 ---
 
@@ -234,7 +237,7 @@ FIELD_ENCRYPTION_KEY=sua-chave-de-criptografia-forte-aqui
 # A PRIMEIRA da lista é a atual; as demais só verificam/decifram dados
 # antigos. O id vai gravado no hash (kid=) e no valor cifrado ($enc$<id>$).
 # Senhas com pepper antigo são refeitas no próximo login; campos cifrados
-# migram com "go run main.go rotatekeys" (seção 4).
+# migram com "krx rotatekeys" (seção 4).
 # PASSWORD_PEPPERS=2:pepper-novo,1:pepper-antigo
 # FIELD_ENCRYPTION_KEYS=2:chave-nova,1:chave-antiga
 
@@ -325,7 +328,7 @@ Com o [krx](#48-krx--instalar-e-atualizar-o-framework) instalado, `krx <comando>
 ### Criar um novo app
 
 ```bash
-go run main.go startapp <nome>
+krx startapp <nome>
 ```
 
 Gera automaticamente:
@@ -342,14 +345,14 @@ pelo adaptador Inertia e o build do Vite (frontend opcional — veja a
 [seção 45](#45-frontend-com-react-ou-vue-inertia--vite)):
 
 ```bash
-go run main.go startapp painel --react
-go run main.go startapp loja --vue
+krx startapp painel --react
+krx startapp loja --vue
 ```
 
 ### Remover um app
 
 ```bash
-go run main.go removeapp <nome>
+krx removeapp <nome>
 ```
 
 Remove a pasta e desfaz o registro. Pede confirmação antes.
@@ -357,7 +360,7 @@ Remove a pasta e desfaz o registro. Pede confirmação antes.
 ### Gerar migrations automáticas
 
 ```bash
-go run main.go makemigrations
+krx makemigrations
 ```
 
 Lê todos os structs com `kyrux:"pk"` em `apps/*/models/*.go`, `core/security/auth/*.go` e `core/admin/*.go` (ignorando `*_test.go`), detecta tabelas ainda não migradas e gera um arquivo `database/migrations/NNNN_auto.sql`. **Revise o arquivo antes de aplicar.**
@@ -365,7 +368,7 @@ Lê todos os structs com `kyrux:"pk"` em `apps/*/models/*.go`, `core/security/au
 ### Aplicar migrations
 
 ```bash
-go run main.go migrate
+krx migrate
 ```
 
 Aplica todos os arquivos `.sql` em `database/migrations/` que ainda não foram executados. Registra cada migration na tabela `kyrux_migrations` — idempotente. Requer `DB_ENABLED=true`.
@@ -373,7 +376,7 @@ Aplica todos os arquivos `.sql` em `database/migrations/` que ainda não foram e
 ### Criar superusuário
 
 ```bash
-go run main.go createsuperuser
+krx createsuperuser
 ```
 
 Cria interativamente um usuário com `is_admin=true` e `is_staff=true`. Requer `DB_ENABLED=true`.
@@ -383,7 +386,7 @@ O campo de login em uso (`AUTH_LOGIN_FIELD` no `.env`; sem ele, a tag `kyrux:"lo
 ### Criar usuário comum
 
 ```bash
-go run main.go createuser
+krx createuser
 ```
 
 Cria interativamente um usuário comum (pergunta se é staff). Requer `DB_ENABLED=true`.
@@ -393,8 +396,8 @@ Segue o mesmo comportamento do `createsuperuser` quanto ao campo de login obriga
 ### Remover migration
 
 ```bash
-go run main.go removemigration 0003        # remove apenas do disco
-go run main.go removemigration 0003 all    # remove do disco + da tabela kyrux_migrations
+krx removemigration 0003       # remove apenas do disco
+krx removemigration 0003 all   # remove do disco + da tabela kyrux_migrations
 ```
 
 Remove a migration pelo número (prefixo `NNNN`). A variante `all` requer `DB_ENABLED=true`.
@@ -403,8 +406,8 @@ Remove a migration pelo número (prefixo `NNNN`). A variante `all` requer `DB_EN
 ### Rotacionar a chave de campos cifrados
 
 ```bash
-go run main.go rotatekeys --dry-run   # só conta o que mudaria
-go run main.go rotatekeys
+krx rotatekeys --dry-run   # só conta o que mudaria
+krx rotatekeys
 ```
 
 Lê os models (`apps/*/models`, auth e admin), acha as colunas
@@ -425,7 +428,7 @@ logar desde a troca.
 ### Rodar os benchmarks do framework
 
 ```bash
-go run main.go benchmark
+krx benchmark
 ```
 
 Roda as camadas de teste de performance descritas na [seção 22](#22-performance)
@@ -437,23 +440,23 @@ comandos `go test` de cada camada manualmente.
 ### Comandos do projeto, seeders e factories
 
 ```bash
-go run main.go makecommand <app> <nome>   # esqueleto de comando (seção 36)
-go run main.go makeseeder <app> <nome>    # esqueleto de seeder (seção 37)
-go run main.go seed [nome...]             # roda os seeders
-go run main.go <app>:<comando> [args]     # roda um comando do projeto
-go run main.go help                       # lista tudo, inclusive os do projeto
+krx makecommand <app> <nome>   # esqueleto de comando (seção 36)
+krx makeseeder <app> <nome>    # esqueleto de seeder (seção 37)
+krx seed [nome...]             # roda os seeders
+krx <app>:<comando> [args]     # roda um comando do projeto
+krx help                       # lista tudo, inclusive os do projeto
 ```
 
 ### Agendador e fila
 
 ```bash
-go run main.go schedule:list          # tarefas agendadas e próxima execução (seção 35)
-go run main.go schedule:run <nome>    # roda uma tarefa agora
-go run main.go schedule:work          # só o agendador, sem servidor HTTP
-go run main.go queue:failed           # tarefas que falharam (fila redis — seção 42)
-go run main.go queue:retry <id|all>
-go run main.go queue:forget <id>
-go run main.go queue:flush
+krx schedule:list         # tarefas agendadas e próxima execução (seção 35)
+krx schedule:run <nome>   # roda uma tarefa agora
+krx schedule:work         # só o agendador, sem servidor HTTP
+krx queue:failed          # tarefas que falharam (fila redis — seção 42)
+krx queue:retry <id|all>
+krx queue:forget <id>
+krx queue:flush
 ```
 
 ---
@@ -1273,7 +1276,7 @@ O comando lê todos os structs com `kyrux:"pk"` em `apps/*/models/*.go`, `core/s
   ADD + um aviso de coluna removida).
 
 ```bash
-go run main.go makemigrations
+krx makemigrations
 ```
 
 > Revise o arquivo gerado antes de aplicar — índices compostos, constraints e defaults personalizados devem ser ajustados manualmente.
@@ -1281,7 +1284,7 @@ go run main.go makemigrations
 ### Aplicar migrations (`migrate`)
 
 ```bash
-go run main.go migrate
+krx migrate
 ```
 
 Aplica a seção **up** de todos os arquivos `.sql` ainda não registrados em `kyrux_migrations`. Múltiplas instruções SQL por arquivo são suportadas (separadas por `;`).
@@ -1295,10 +1298,10 @@ Aplica a seção **up** de todos os arquivos `.sql` ainda não registrados em `k
 
 ```bash
 # Remove apenas do disco (permite regenerar a migration)
-go run main.go removemigration 0001
+krx removemigration 0001
 
 # Executa a seção down, remove o registro do banco e apaga o arquivo
-go run main.go removemigration 0001 all
+krx removemigration 0001 all
 ```
 
 O `removemigration all` executa as seguintes etapas em ordem:
@@ -1345,7 +1348,7 @@ DROP INDEX IF EXISTS posts_slug_idx;
 ALTER TABLE posts DROP COLUMN IF EXISTS slug;
 ```
 
-Execute com `go run main.go migrate`.
+Execute com `krx migrate`.
 
 ### Estrutura do diretório
 
@@ -1723,7 +1726,7 @@ type Artigo struct {
 }
 ```
 
-`go run main.go makemigrations` detecta a tag e gera o índice/tabela virtual
+`krx makemigrations` detecta a tag e gera o índice/tabela virtual
 certos para o `DB_DRIVER` do seu `.env` automaticamente.
 
 #### Buscar
@@ -2729,7 +2732,7 @@ comportamento depende do ambiente:
 
 Duas formas de criar o primeiro usuário com acesso ao admin:
 
-1. **Interativa** — `go run main.go createsuperuser` (ver [seção 4](#4-cli--comandos)).
+1. **Interativa** — `krx createsuperuser` (ver [seção 4](#4-cli--comandos)).
 2. **Via `.env`** — defina as duas variáveis abaixo; o Kyrux cria a conta
    sozinho no próximo boot, **somente se ainda não existir ninguém com esse
    login**:
@@ -2747,7 +2750,7 @@ ADMIN_SUPERUSER_PASSWORD=troque-esta-senha-provisoria
   edite `ADMIN_SUPERUSER_PASSWORD` depois e reinicie o servidor (Air
   recompila e reinicia a cada save; sem essa proteção, um `.env` esquecido
   resetaria a senha a cada hot reload). Para trocar a senha depois de criada,
-  use o próprio `/admin/` ou `go run main.go createsuperuser`/`createuser`.
+  use o próprio `/admin/` ou `krx createsuperuser`/`createuser`.
 - Senha com menos de 8 caracteres é rejeitada (a criação falha e o log
   explica o motivo — nenhuma conta é criada).
 - Funciona com qualquer banco, inclusive o SQLite de fallback acima —
@@ -3025,7 +3028,7 @@ Zero falhas em 200.000 requisições totais.
 
 > Medição pontual num hardware específico — trate como ordem de grandeza, não
 > como benchmark oficial reproduzível em qualquer máquina. Para números atuais
-> no seu próprio ambiente: `go run main.go benchmark` (roda as 3 camadas de
+> no seu próprio ambiente: `krx benchmark` (roda as 3 camadas de
 > teste do framework — microbenchmark, framework sem TCP e throughput real —
 > e salva o resultado em `benchmark/`).
 
@@ -4114,9 +4117,9 @@ O agendador começa junto com o servidor (`fw.Run`). Panic numa tarefa é
 registrado no log e não derruba o processo.
 
 ```bash
-go run main.go schedule:list          # tarefas e próxima execução
-go run main.go schedule:run <nome>    # roda uma agora
-go run main.go schedule:work          # só o agendador, sem servidor HTTP
+krx schedule:list         # tarefas e próxima execução
+krx schedule:run <nome>   # roda uma agora
+krx schedule:work         # só o agendador, sem servidor HTTP
 ```
 
 ---
@@ -4124,8 +4127,8 @@ go run main.go schedule:work          # só o agendador, sem servidor HTTP
 ## 36. Comandos de Terminal do Projeto
 
 ```bash
-go run main.go makecommand loja relatorio-mensal   # cria apps/loja/command_relatorio_mensal.go
-go run main.go loja:relatorio-mensal --mes=2026-11 --enviar
+krx makecommand loja relatorio-mensal   # cria apps/loja/command_relatorio_mensal.go
+krx loja:relatorio-mensal --mes=2026-11 --enviar
 ```
 
 ```go
@@ -4152,7 +4155,7 @@ O `Context` também tem:
 - `Ask(pergunta, padrão)`;
 - `Info`, `Warn`, `Error`.
 
-Os comandos do projeto aparecem em `go run main.go help`.
+Os comandos do projeto aparecem em `krx help`.
 
 ---
 
@@ -4161,9 +4164,9 @@ Os comandos do projeto aparecem em `go run main.go help`.
 **Seeders** populam o banco:
 
 ```bash
-go run main.go makeseeder loja produtos   # cria apps/loja/seed_produtos.go
-go run main.go seed                       # todos, na ordem de registro
-go run main.go seed produtos              # só os nomeados
+krx makeseeder loja produtos   # cria apps/loja/seed_produtos.go
+krx seed                       # todos, na ordem de registro
+krx seed produtos              # só os nomeados
 ```
 
 ```go
@@ -4410,10 +4413,10 @@ fw.Queue.FlushFailed()
 ```
 
 ```bash
-go run main.go queue:failed
-go run main.go queue:retry <id|all>
-go run main.go queue:forget <id>
-go run main.go queue:flush
+krx queue:failed
+krx queue:retry <id|all>
+krx queue:forget <id>
+krx queue:flush
 ```
 
 Os comandos `queue:*` precisam da fila Redis. Na fila em memória, as falhas
@@ -4524,7 +4527,7 @@ helper `{{ vite }}` só lê o manifest de quem o usa.
 ### Criar o app
 
 ```bash
-go run main.go startapp painel --react   # ou --vue
+krx startapp painel --react   # ou --vue
 cd apps/painel/frontend && npm install
 ```
 
@@ -4812,7 +4815,7 @@ A confirmação fica numa tabela própria, `email_verifications` — a tabela
 `users` não muda. Gere a migration uma vez:
 
 ```bash
-go run main.go makemigrations && go run main.go migrate
+krx makemigrations && krx migrate
 ```
 
 ```go
