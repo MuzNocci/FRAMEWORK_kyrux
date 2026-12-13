@@ -262,7 +262,7 @@ func Load() *Settings {
 		InstalledApps: InstalledApps,
 		App: AppSettings{
 			Name:     "KYRUX",
-			Version:  "0.7.52 (Beta)",
+			Version:  "0.9.5 (Beta)",
 			Env:      env,
 			Debug:    env == "development",
 			URL:      strings.TrimSuffix(environment.Get("APP_URL"), "/"),
