@@ -21,7 +21,14 @@ const (
 )
 
 // Arquivos da raiz que pertencem ao framework e são trocados no update.
-var frameworkRootFiles = []string{"USE.md", "LICENSE", "NOTICE", ".env.example"}
+// USE.md só é atualizado se o projeto o tiver. .env.example é do projeto
+// (cada um tem as suas variáveis) e nunca é trocado: as variáveis novas do
+// framework são avisadas.
+var frameworkRootFiles = []string{"LICENSE", "NOTICE", "USE.md"}
+
+func updatesRootFile(root, f string) bool {
+	return f != "USE.md" || fileExists(filepath.Join(root, f))
+}
 
 // cmdUpdate: krx update [--version vX] [--force]
 func cmdUpdate(args []string) error {
@@ -107,9 +114,14 @@ func cmdUpdate(args []string) error {
 		_ = os.WriteFile(newAirPath, mergeAirExcludes(newAir, oldAir), 0o644)
 	}
 	for _, f := range frameworkRootFiles {
-		if p := filepath.Join(src.Dir, f); fileExists(p) {
+		if p := filepath.Join(src.Dir, f); fileExists(p) && updatesRootFile(root, f) {
 			_ = copyFile(p, filepath.Join(root, f), 0o644)
 		}
+	}
+	fwExample := filepath.Join(src.Dir, ".env.example")
+	newKeys := newEnvKeys(root, old.EnvKeys, fwExample)
+	if len(newKeys) > 0 {
+		_ = copyFile(fwExample, filepath.Join(backup, ".env.example.framework"), 0o644)
 	}
 
 	mainNote := ""
@@ -125,6 +137,7 @@ func cmdUpdate(args []string) error {
 	fv := frameworkVersion(root)
 	m := old
 	m.Framework, m.Ref, m.Commit, m.Updated = fv, src.Ref, src.Commit, now()
+	m.EnvKeys = envKeys(fwExample)
 	_ = writeMarker(root, m)
 
 	fmt.Printf("✓ framework atualizado: %s → %s (%s)\n", orDash(old.Framework), fv, describeRef(src.Ref, src.Commit))
@@ -133,8 +146,9 @@ func cmdUpdate(args []string) error {
 	if mainNote != "" {
 		fmt.Printf("  main.go do projeto difere do novo — compare com %s\n", mainNote)
 	}
-	if missing := missingEnvKeys(root); len(missing) > 0 {
-		fmt.Printf("  variáveis novas no .env.example que faltam no .env: %s\n", strings.Join(missing, ", "))
+	if len(newKeys) > 0 {
+		fmt.Printf("  variáveis novas do framework que o projeto não define: %s\n", strings.Join(newKeys, ", "))
+		fmt.Printf("    (descrição no .env.example do framework: %s)\n", rel(root, filepath.Join(backup, ".env.example.framework")))
 	}
 
 	if have("go") {
@@ -333,40 +347,53 @@ func mergeGoMod(root, newGoMod string) error {
 	return run(root, "go", "mod", "tidy")
 }
 
-// missingEnvKeys lista as variáveis ativas do .env.example ausentes no .env.
-func missingEnvKeys(root string) []string {
-	keys := func(p string) map[string]bool {
-		out := map[string]bool{}
-		f, err := os.Open(p)
-		if err != nil {
-			return out
-		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if k, _, ok := strings.Cut(line, "="); ok {
-				out[strings.TrimSpace(k)] = true
-			}
-		}
-		return out
-	}
-	env := filepath.Join(root, ".env")
-	if !fileExists(env) {
+// envKeys lista (em ordem) as variáveis ativas de um arquivo .env.
+func envKeys(p string) []string {
+	f, err := os.Open(p)
+	if err != nil {
 		return nil
 	}
-	present := keys(env)
-	var missing []string
-	for k := range keys(filepath.Join(root, ".env.example")) {
-		if !present[k] {
-			missing = append(missing, k)
+	defer f.Close()
+	seen := map[string]bool{}
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, _, ok := strings.Cut(line, "="); ok {
+			if k = strings.TrimSpace(k); k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
 		}
 	}
-	sort.Strings(missing)
-	return missing
+	sort.Strings(out)
+	return out
+}
+
+// newEnvKeys devolve as variáveis do .env.example do framework novo que
+// apareceram desde a última instalação (prev, guardado no .kyrux) e que o
+// projeto ainda não define no .env nem no .env.example. Sem histórico, vale
+// só a segunda condição.
+func newEnvKeys(root string, prev []string, fwExample string) []string {
+	known := map[string]bool{}
+	for _, k := range prev {
+		known[k] = true
+	}
+	for _, f := range []string{".env", ".env.example"} {
+		for _, k := range envKeys(filepath.Join(root, f)) {
+			known[k] = true
+		}
+	}
+	var out []string
+	for _, k := range envKeys(fwExample) {
+		if !known[k] {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func rel(root, p string) string {

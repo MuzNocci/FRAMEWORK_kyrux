@@ -160,11 +160,19 @@ func TestDiffTreesEMissingEnv(t *testing.T) {
 		t.Fatalf("added=%v changed=%v removed=%v", added, changed, removed)
 	}
 
+	// framework novo: A, C, D, E, F. Já existia (marcador): A, D. O projeto
+	// define C no .env e E no .env.example. Nova de verdade: F.
 	root := t.TempDir()
-	write(root, ".env.example", "A=1\n# B=2\nC=3\nD=4\n")
-	write(root, ".env", "A=x\nD=y\n")
-	if got := strings.Join(missingEnvKeys(root), ","); got != "C" {
-		t.Fatalf("faltando = %q", got)
+	fw := filepath.Join(t.TempDir(), ".env.example")
+	_ = os.WriteFile(fw, []byte("A=1\n# B=2\nC=3\nD=4\nE=5\nF=6\n"), 0o644)
+	write(root, ".env", "C=x\n")
+	write(root, ".env.example", "E=y\n")
+	if got := strings.Join(newEnvKeys(root, []string{"A", "D"}, fw), ","); got != "F" {
+		t.Fatalf("novas = %q", got)
+	}
+	// sem histórico: tudo o que o projeto não define
+	if got := strings.Join(newEnvKeys(root, nil, fw), ","); got != "A,D,F" {
+		t.Fatalf("novas sem histórico = %q", got)
 	}
 }
 

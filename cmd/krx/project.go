@@ -22,6 +22,9 @@ type marker struct {
 	Commit    string `json:"commit,omitempty"`    // SHA
 	Installed string `json:"installed,omitempty"` // primeira instalação
 	Updated   string `json:"updated,omitempty"`   // último krx update
+	// EnvKeys são as variáveis do .env.example do framework nessa versão:
+	// o próximo update avisa só as que surgirem depois.
+	EnvKeys []string `json:"env_keys,omitempty"`
 }
 
 func readMarker(root string) (marker, bool) {

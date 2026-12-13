@@ -4934,15 +4934,22 @@ O `update`:
   `.krx/backup/<data>/`;
 - troca `core/` pela versão nova, mantendo `core/apps/installed.go` e as
   entradas `apps/...` do `exclude_dir` do Air, que são do projeto;
-- atualiza `USE.md`, `LICENSE`, `NOTICE` e `.env.example`;
+- atualiza `LICENSE`, `NOTICE` e o `USE.md` (se o projeto tiver um); o
+  `.env.example` é do projeto e não é trocado;
 - sobe no `go.mod` a versão do Go e as dependências que o framework novo
   exige (nunca rebaixa) e roda `go mod tidy`;
-- avisa as variáveis novas do `.env.example` que faltam no seu `.env`, e
-  se o `main.go` do framework mudou (a versão nova fica no backup, para
-  comparar);
+- avisa as variáveis que o framework passou a usar desde a última versão e
+  que o projeto ainda não define (o `.env.example` do framework, com a
+  explicação de cada uma, fica no backup), e se o `main.go` do framework
+  mudou (a versão nova também fica no backup, para comparar);
 - compila o projeto e, se falhar, diz para rodar `krx rollback`.
 
-`apps/`, `.env`, `database/`, `medias/` e `statics/` nunca são tocados.
+`apps/`, `.env`, `.env.example`, `database/`, `medias/` e `statics/`
+nunca são tocados.
+
+Funciona também em projetos criados sem o krx (clonando o repositório):
+basta o `go.mod` com `module kyrux` e a pasta `core/`. O primeiro update
+cria o `.kyrux`.
 
 | Comando | Faz |
 |---|---|

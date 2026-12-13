@@ -175,7 +175,8 @@ func install(dir string, o *installOpts, created bool) error {
 		return err
 	}
 	fv := frameworkVersion(dir)
-	if err := writeMarker(dir, marker{Framework: fv, Ref: src.Ref, Commit: src.Commit, Installed: now()}); err != nil {
+	if err := writeMarker(dir, marker{Framework: fv, Ref: src.Ref, Commit: src.Commit, Installed: now(),
+		EnvKeys: envKeys(filepath.Join(dir, ".env.example"))}); err != nil {
 		return err
 	}
 	fmt.Printf("✓ Kyrux Framework %s instalado; .env gerado com chaves novas\n", fv)
