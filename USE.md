@@ -54,10 +54,23 @@ Criado por Müller Nocciolli · [framework.kyrux.com.br/docs](https://framework.
 45. [Frontend com React ou Vue (Inertia + Vite)](#45-frontend-com-react-ou-vue-inertia--vite)
 46. [Tarefas concorrentes (core/task)](#46-tarefas-concorrentes-coretask)
 47. [Recuperação de senha e verificação de e-mail](#47-recuperação-de-senha-e-verificação-de-e-mail)
+48. [krx — instalar e atualizar o framework](#48-krx--instalar-e-atualizar-o-framework)
 
 ---
 
 ## 1. Início Rápido
+
+### Criar um projeto com o krx
+
+```bash
+curl -fsSL https://framework.kyrux.com.br/install.sh | sh   # instala o krx (uma vez)
+krx new meu-projeto                                         # ou --react / --vue
+cd meu-projeto && krx dev
+```
+
+O `krx` baixa o framework, gera o `.env` com chaves novas, instala as
+dependências e o Air. Veja a [seção 48](#48-krx--instalar-e-atualizar-o-framework).
+Os passos abaixo são para quem prefere clonar o repositório.
 
 ### Pré-requisitos
 
@@ -306,6 +319,8 @@ welcome page, debug dashboard) — todas mostram `127.0.0.1`, nunca `0.0.0.0`.
 ---
 
 ## 4. CLI — Comandos
+
+Com o [krx](#48-krx--instalar-e-atualizar-o-framework) instalado, `krx <comando>` é o mesmo que `go run main.go <comando>` — de qualquer subpasta do projeto (ex.: `krx startapp blog`, `krx migrate`).
 
 ### Criar um novo app
 
@@ -4833,6 +4848,106 @@ Personalização: `auth.PasswordResetTTL` (60 min), `auth.EmailVerificationTTL`
 (24 h), `auth.PasswordResetMessage` e `auth.EmailVerificationMessage`
 (funções que montam o `mail.Message`). O remetente vem de `MAIL_FROM` (ou
 `MAIL_USER`).
+
+---
+
+## 48. krx — instalar e atualizar o framework
+
+O `krx` cria projetos Kyrux, atualiza o framework de um projeto e serve de
+atalho para os comandos do `main.go`. É um binário pequeno, só com a
+biblioteca padrão do Go. Ele não entra no projeto e não muda nada na
+execução dele.
+
+### Instalar o krx
+
+```bash
+curl -fsSL https://framework.kyrux.com.br/install.sh | sh
+# ou, direto com o Go:
+go install github.com/MuzNocci/FRAMEWORK_kyrux/cmd/krx@latest
+```
+
+Precisa do Go 1.26.2+, o mesmo que os projetos usam. O binário vai para
+`$(go env GOPATH)/bin`, e o script avisa se essa pasta não estiver no
+`PATH`.
+
+### Criar um projeto
+
+```bash
+krx new meu-projeto                 # pasta nova
+krx new meu-projeto --react         # já com um app "web" em React (Inertia + Vite)
+krx new loja --vue --app vitrine    # app "vitrine" em Vue
+
+cd pasta-vazia && krx install       # na pasta atual
+```
+
+O que acontece:
+
+1. baixa o framework do GitHub, na tag mais nova (ou na `main`, se não
+   houver tags), ou na versão de `--version v1.2.0`;
+2. copia tudo, menos o que é só do repositório do framework (`cmd/`,
+   notas de benchmark e configuração do git);
+3. cria o `.env` a partir do `.env.example`, com `SECRET_KEY`,
+   `PASSWORD_PEPPER` e `FIELD_ENCRYPTION_KEY` aleatórias e permissão
+   `0600`;
+4. gera um `.gitignore` de projeto (os seus `apps/` e as migrations são
+   versionados; `.env`, `node_modules` e uploads não), um `README.md` e o
+   `.kyrux`, que guarda a versão instalada;
+5. roda `go mod download`, instala o Air se ele faltar e roda `git init`;
+6. com `--react`/`--vue`, cria o app e roda `npm install` no frontend.
+
+| Opção | Efeito |
+|---|---|
+| `--react`, `--vue` | cria o primeiro app com páginas React ou Vue |
+| `--app <nome>` | nome desse app (padrão `web`) |
+| `--version <tag>` | versão do framework: tag, branch ou commit |
+| `--no-git`, `--no-npm`, `--no-air` | pula `git init`, `npm install` ou a instalação do Air |
+| `--force` | instala mesmo com a pasta não vazia |
+
+O `krx install` só aceita uma pasta vazia (`.git` e pastas de editor
+podem existir), para não sobrescrever nada sem querer.
+
+### Comandos do projeto
+
+Dentro de um projeto, de qualquer subpasta, os comandos do `main.go`
+funcionam sem o `go run main.go`:
+
+```bash
+krx dev                       # = go run main.go (com Air e hot reload em development)
+krx startapp blog --react
+krx makemigrations && krx migrate
+krx createsuperuser
+krx help                      # comandos do krx e do projeto
+```
+
+### Atualizar o framework
+
+```bash
+krx update                    # para a versão mais nova
+krx update --version v1.3.0
+krx rollback                  # desfaz o último update
+```
+
+O `update`:
+
+- recusa rodar com mudanças não commitadas (`--force` ignora);
+- guarda um backup de `core/`, `go.mod`, `go.sum` e `.kyrux` em
+  `.krx/backup/<data>/`;
+- troca `core/` pela versão nova, mantendo `core/apps/installed.go` e as
+  entradas `apps/...` do `exclude_dir` do Air, que são do projeto;
+- atualiza `USE.md`, `LICENSE`, `NOTICE` e `.env.example`;
+- sobe no `go.mod` a versão do Go e as dependências que o framework novo
+  exige (nunca rebaixa) e roda `go mod tidy`;
+- avisa as variáveis novas do `.env.example` que faltam no seu `.env`, e
+  se o `main.go` do framework mudou (a versão nova fica no backup, para
+  comparar);
+- compila o projeto e, se falhar, diz para rodar `krx rollback`.
+
+`apps/`, `.env`, `database/`, `medias/` e `statics/` nunca são tocados.
+
+| Comando | Faz |
+|---|---|
+| `krx version` | versão do krx e do framework do projeto |
+| `krx self-update` | atualiza o próprio krx (`go install ...@latest`) |
 
 ---
 
