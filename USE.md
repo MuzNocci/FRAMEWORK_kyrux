@@ -320,7 +320,7 @@ welcome page, debug dashboard) — todas mostram `127.0.0.1`, nunca `0.0.0.0`.
 
 ## 4. CLI — Comandos
 
-Com o [krx](#48-krx--instalar-e-atualizar-o-framework) instalado, `krx <comando>` é o mesmo que `go run main.go <comando>` — de qualquer subpasta do projeto (ex.: `krx startapp blog`, `krx migrate`).
+Com o [krx](#48-krx--instalar-e-atualizar-o-framework) instalado, `krx <comando>` é o mesmo que `go run main.go <comando>` — de qualquer subpasta do projeto: `krx start` = `go run main.go` (sobe o servidor), `krx startapp blog` = `go run main.go startapp blog`, `krx migrate` = `go run main.go migrate`.
 
 ### Criar um novo app
 
@@ -4911,13 +4911,18 @@ podem existir), para não sobrescrever nada sem querer.
 Dentro de um projeto, de qualquer subpasta, os comandos do `main.go`
 funcionam sem o `go run main.go`:
 
-```bash
-krx start                     # = go run main.go (com Air e hot reload em development)
-krx startapp blog --react
-krx makemigrations && krx migrate
-krx createsuperuser
-krx help                      # comandos do krx e do projeto
-```
+| Com o krx | Equivale a |
+|---|---|
+| `krx start` | `go run main.go` — sobe o servidor (com Air e hot reload quando `APP_ENV=development`) |
+| `krx startapp blog` | `go run main.go startapp blog` |
+| `krx startapp painel --react` | `go run main.go startapp painel --react` |
+| `krx makemigrations` | `go run main.go makemigrations` |
+| `krx migrate` | `go run main.go migrate` |
+| `krx createsuperuser` | `go run main.go createsuperuser` |
+| `krx <comando> [args]` | `go run main.go <comando> [args]` — qualquer comando, inclusive os do projeto |
+
+`krx dev`, `krx run` e `krx serve` são apelidos de `krx start`. `krx help`
+lista os comandos do krx e os do projeto.
 
 ### Atualizar o framework
 

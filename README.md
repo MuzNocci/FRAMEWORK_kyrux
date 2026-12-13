@@ -17,7 +17,8 @@ cd meu-projeto && krx start
 ```
 `krx update` (ou `go run main.go update`) atualiza o `core/` pelo GitHub sem quebrar a aplicação: compila e testa
 os apps antes e depois e, se algo falhar, desfaz sozinho (`--dry-run` mostra o que mudaria);
-`krx migrate`, `krx startapp blog` etc. são atalhos para `go run main.go <comando>`.
+`krx start` = `go run main.go` (sobe o servidor); `krx startapp blog` = `go run main.go startapp blog`; qualquer
+`krx <comando>` = `go run main.go <comando>`.
 O código do krx fica em `cmd/krx` (módulo próprio, sem dependências).
 
 
