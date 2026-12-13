@@ -65,7 +65,7 @@ Criado por Müller Nocciolli · [framework.kyrux.com.br/docs](https://framework.
 ```bash
 curl -fsSL https://framework.kyrux.com.br/install.sh | sh   # instala o krx (uma vez)
 krx new meu-projeto                                         # ou --react / --vue
-cd meu-projeto && krx dev
+cd meu-projeto && krx start
 ```
 
 O `krx` baixa o framework, gera o `.env` com chaves novas, instala as
@@ -4912,7 +4912,7 @@ Dentro de um projeto, de qualquer subpasta, os comandos do `main.go`
 funcionam sem o `go run main.go`:
 
 ```bash
-krx dev                       # = go run main.go (com Air e hot reload em development)
+krx start                     # = go run main.go (com Air e hot reload em development)
 krx startapp blog --react
 krx makemigrations && krx migrate
 krx createsuperuser

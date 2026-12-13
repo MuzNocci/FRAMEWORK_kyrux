@@ -5,7 +5,7 @@
 //
 //	krx new meu-projeto --react
 //	krx install              # na pasta atual
-//	krx dev                  # servidor com hot reload
+//	krx start                # servidor (= go run main.go), com hot reload em development
 //	krx update               # atualiza core/ sem mexer nos apps
 package main
 
@@ -46,7 +46,7 @@ func dispatch(args []string) error {
 		return cmdUpdate(rest)
 	case "rollback":
 		return cmdRollback(rest)
-	case "dev", "run", "serve":
+	case "start", "dev", "run", "serve":
 		return passthrough(rest) // go run main.go: o main.go sobe o Air em development
 	case "version", "--version", "-v":
 		return cmdVersion()
@@ -101,7 +101,8 @@ projeto:
       --keep                 não desfaz se falhar (para corrigir à mão)
       --force                ignora mudanças não commitadas
   rollback          desfaz o último update
-  dev               sobe o servidor (com Air e hot reload em development)
+  start             sobe o servidor = go run main.go (com Air e hot reload
+                    em development); dev, run e serve são apelidos
   version           versões do krx e do framework do projeto
   self-update       atualiza o próprio krx
 

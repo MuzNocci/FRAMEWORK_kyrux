@@ -227,7 +227,7 @@ func install(dir string, o *installOpts, created bool) error {
 	if created {
 		fmt.Printf("  cd %s\n", dir)
 	}
-	fmt.Println("  krx dev                 # servidor com hot reload em http://localhost:8000")
+	fmt.Println("  krx start               # servidor com hot reload em http://localhost:8000")
 	if o.frontend != "" {
 		fmt.Printf("  cd apps/%s/frontend && npm run dev   # em outro terminal\n", o.app)
 	}
@@ -333,7 +333,7 @@ Projeto feito com o [Kyrux Framework](https://framework.kyrux.com.br).
 ## Rodar
 
 ` + "```bash" + `
-krx dev              # desenvolvimento, com hot reload (APP_ENV=development no .env)
+krx start            # = go run main.go (hot reload com APP_ENV=development no .env)
 ` + "```" + `
 
 ## Comandos

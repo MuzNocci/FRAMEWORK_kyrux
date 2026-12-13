@@ -13,7 +13,7 @@ Framework web em Go baseado em SSR, EventBus e Realtime invisível.
 ```bash
 curl -fsSL https://framework.kyrux.com.br/install.sh | sh   # instala o krx (requer Go 1.26.2+)
 krx new meu-projeto                                         # ou --react / --vue
-cd meu-projeto && krx dev
+cd meu-projeto && krx start
 ```
 `krx update` (ou `go run main.go update`) atualiza o `core/` pelo GitHub sem quebrar a aplicação: compila e testa
 os apps antes e depois e, se algo falhar, desfaz sozinho (`--dry-run` mostra o que mudaria);
