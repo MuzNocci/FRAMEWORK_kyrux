@@ -30,52 +30,73 @@ func updatesRootFile(root, f string) bool {
 	return f != "USE.md" || fileExists(filepath.Join(root, f))
 }
 
-// cmdUpdate: krx update [--version vX] [--force]
-func cmdUpdate(args []string) error {
-	var version, from string
-	force := false
+type updateOpts struct {
+	version, from               string
+	force, dryRun, noTest, keep bool
+}
+
+func parseUpdate(args []string) (*updateOpts, error) {
+	o := &updateOpts{}
 	for i := 0; i < len(args); i++ {
 		key, val, hasVal := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
 		switch key {
 		case "version", "v", "from":
 			if !hasVal {
 				if i+1 >= len(args) {
-					return errorf("update: falta o valor de --%s", key)
+					return nil, errorf("update: falta o valor de --%s", key)
 				}
 				i++
 				val = args[i]
 			}
 			if key == "from" {
-				from = val
+				o.from = val
 			} else {
-				version = val
+				o.version = val
 			}
 		case "force":
-			force = true
+			o.force = true
+		case "dry-run", "check":
+			o.dryRun = true
+		case "no-test":
+			o.noTest = true
+		case "keep":
+			o.keep = true
 		case "h", "help":
-			return errHelp
+			return nil, errHelp
 		default:
-			return errorf("update: argumento desconhecido: %s", args[i])
+			return nil, errorf("update: argumento desconhecido: %s", args[i])
 		}
 	}
+	return o, nil
+}
 
+// cmdUpdate: krx update [--version vX] [--dry-run] [--no-test] [--keep] [--force]
+//
+// Troca core/ pela versão do framework no GitHub sem deixar a aplicação
+// quebrada: compila e roda os testes dos apps antes; aplica com backup;
+// compila e testa de novo; se algo falhar, desfaz sozinho.
+func cmdUpdate(args []string) error {
+	o, err := parseUpdate(args)
+	if err != nil {
+		return err
+	}
 	root, err := findRoot(".")
 	if err != nil {
 		return err
 	}
-	if insideGitRepo(root) && !force {
+	if !o.dryRun && insideGitRepo(root) && !o.force {
 		if dirty, err := gitDirty(root); err == nil && dirty {
 			return errorf("há mudanças não commitadas — faça commit antes do update (ou use --force)")
 		}
 	}
 
 	old, _ := readMarker(root)
-	src, err := fetch(from, version)
+	src, err := fetch(o.from, o.version)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	if !force && src.Commit != "" && src.Commit == old.Commit {
+	if !o.force && src.Commit != "" && src.Commit == old.Commit {
 		fmt.Printf("o projeto já está na versão mais nova (%s)\n", describeRef(src.Ref, src.Commit))
 		return nil
 	}
@@ -84,44 +105,85 @@ func cmdUpdate(args []string) error {
 	added, changed, removed := diffTrees(filepath.Join(src.Dir, "core"), core, func(rel string) bool {
 		return rel == installedRel || rel == airRel || strings.HasPrefix(rel, "air/tmp/")
 	})
-
-	// backup em .krx/backup/<data>/ (pastas com ponto ficam fora do go build)
-	backup := filepath.Join(root, ".krx", "backup", time.Now().Format("20060102-150405"))
-	if err := copyTree(core, filepath.Join(backup, "core"), func(rel string, _ bool) bool { return rel == "air/tmp" }); err != nil {
-		return errorf("backup: %v", err)
-	}
-	for _, f := range append([]string{"go.mod", "go.sum", "main.go", markerFile}, frameworkRootFiles...) {
-		if fileExists(filepath.Join(root, f)) {
-			_ = copyFile(filepath.Join(root, f), filepath.Join(backup, f), 0o644)
-		}
-	}
-
-	installed, _ := os.ReadFile(filepath.Join(core, filepath.FromSlash(installedRel)))
-	oldAir, _ := os.ReadFile(filepath.Join(core, filepath.FromSlash(airRel)))
-
-	if err := os.RemoveAll(core); err != nil {
-		return err
-	}
-	if err := copyTree(filepath.Join(src.Dir, "core"), core, func(rel string, _ bool) bool { return rel == "air/tmp" }); err != nil {
-		return errorf("copiar core/: %v (o backup está em %s; desfaça com krx rollback)", err, rel(root, backup))
-	}
-	if installed != nil {
-		_ = os.WriteFile(filepath.Join(core, filepath.FromSlash(installedRel)), installed, 0o600)
-	}
-	if oldAir != nil {
-		newAirPath := filepath.Join(core, filepath.FromSlash(airRel))
-		newAir, _ := os.ReadFile(newAirPath)
-		_ = os.WriteFile(newAirPath, mergeAirExcludes(newAir, oldAir), 0o644)
-	}
-	for _, f := range frameworkRootFiles {
-		if p := filepath.Join(src.Dir, f); fileExists(p) && updatesRootFile(root, f) {
-			_ = copyFile(p, filepath.Join(root, f), 0o644)
-		}
-	}
 	fwExample := filepath.Join(src.Dir, ".env.example")
 	newKeys := newEnvKeys(root, old.EnvKeys, fwExample)
-	if len(newKeys) > 0 {
-		_ = copyFile(fwExample, filepath.Join(backup, ".env.example.framework"), 0o644)
+	nextVersion := frameworkVersion(src.Dir)
+
+	if o.dryRun {
+		fmt.Printf("framework: %s → %s (%s)\n", orDash(old.Framework), orDash(nextVersion), describeRef(src.Ref, src.Commit))
+		printFiles("novos", added)
+		printFiles("alterados", changed)
+		printFiles("removidos", removed)
+		if len(added)+len(changed)+len(removed) == 0 {
+			fmt.Println("  core/ já é igual à versão nova")
+		}
+		if have("go") {
+			if edits, err := goModEdits(root, filepath.Join(src.Dir, "go.mod")); err == nil && len(edits) > 0 {
+				fmt.Printf("  go.mod: %s\n", strings.Join(edits, " "))
+			}
+		}
+		if len(newKeys) > 0 {
+			fmt.Printf("  variáveis novas do framework: %s\n", strings.Join(newKeys, ", "))
+		}
+		fmt.Println("nada foi alterado (--dry-run)")
+		return nil
+	}
+
+	// 1) o projeto precisa estar saudável antes — senão não há como saber se
+	// o update quebrou algo
+	if !have("go") {
+		return errorf("o update precisa do Go para conferir a aplicação (https://go.dev/dl/)")
+	}
+	fmt.Println("conferindo o projeto antes do update...")
+	if err := buildProject(root); err != nil && !o.force {
+		return errorf("o projeto não compila nem antes do update — corrija primeiro (ou use --force)")
+	}
+	testsBaseline := false
+	if !o.noTest && hasAppTests(root) {
+		if err := testApps(root); err == nil {
+			testsBaseline = true
+			fmt.Println("✓ testes dos apps passando")
+		} else {
+			fmt.Fprintln(os.Stderr, "aviso: testes dos apps já falham antes do update — não serão usados como critério")
+		}
+	}
+
+	// 2) backup e aplicação
+	backup := filepath.Join(root, ".krx", "backup", time.Now().Format("20060102-150405"))
+	created, err := makeBackup(root, backup)
+	if err != nil {
+		return errorf("backup: %v", err)
+	}
+	fail := func(stage string, cause error) error {
+		if o.keep {
+			fmt.Fprintf(os.Stderr, "\n✗ %s — mantido como está (--keep); desfaça com: krx rollback\n", stage)
+			return cause
+		}
+		if rerr := restoreBackup(root, backup, created); rerr != nil {
+			return errorf("%s, e o rollback automático falhou: %v — o backup está em %s", stage, rerr, rel(root, backup))
+		}
+		_ = os.RemoveAll(backup)
+		fmt.Fprintf(os.Stderr, "\n✗ %s — update desfeito automaticamente; a aplicação continua como estava\n", stage)
+		return cause
+	}
+
+	if err := applyUpdate(root, src.Dir, &created); err != nil {
+		return fail("falha ao copiar a versão nova", err)
+	}
+	if err := mergeGoMod(root, filepath.Join(src.Dir, "go.mod")); err != nil {
+		return fail("não foi possível ajustar o go.mod", err)
+	}
+	_ = writeCreated(backup, created)
+
+	// 3) conferência depois
+	fmt.Println("conferindo o projeto com a versão nova...")
+	if err := buildProject(root); err != nil {
+		return fail("o projeto não compila com a versão nova", err)
+	}
+	if testsBaseline {
+		if err := testApps(root); err != nil {
+			return fail("os testes dos apps falharam com a versão nova", err)
+		}
 	}
 
 	mainNote := ""
@@ -129,9 +191,8 @@ func cmdUpdate(args []string) error {
 		_ = copyFile(filepath.Join(src.Dir, "main.go"), filepath.Join(backup, "main.go.novo"), 0o644)
 		mainNote = rel(root, filepath.Join(backup, "main.go.novo"))
 	}
-
-	if err := mergeGoMod(root, filepath.Join(src.Dir, "go.mod")); err != nil {
-		fmt.Fprintln(os.Stderr, "aviso: go.mod:", err)
+	if len(newKeys) > 0 {
+		_ = copyFile(fwExample, filepath.Join(backup, ".env.example.framework"), 0o644)
 	}
 
 	fv := frameworkVersion(root)
@@ -140,8 +201,13 @@ func cmdUpdate(args []string) error {
 	m.EnvKeys = envKeys(fwExample)
 	_ = writeMarker(root, m)
 
-	fmt.Printf("✓ framework atualizado: %s → %s (%s)\n", orDash(old.Framework), fv, describeRef(src.Ref, src.Commit))
+	fmt.Printf("\n✓ framework atualizado: %s → %s (%s)\n", orDash(old.Framework), fv, describeRef(src.Ref, src.Commit))
 	fmt.Printf("  core/: %d novos, %d alterados, %d removidos — apps/ não foi tocado\n", len(added), len(changed), len(removed))
+	if testsBaseline {
+		fmt.Println("  compila e os testes dos apps passam")
+	} else {
+		fmt.Println("  compila (sem testes de apps para conferir)")
+	}
 	fmt.Printf("  backup: %s (desfaça com: krx rollback)\n", rel(root, backup))
 	if mainNote != "" {
 		fmt.Printf("  main.go do projeto difere do novo — compare com %s\n", mainNote)
@@ -150,13 +216,145 @@ func cmdUpdate(args []string) error {
 		fmt.Printf("  variáveis novas do framework que o projeto não define: %s\n", strings.Join(newKeys, ", "))
 		fmt.Printf("    (descrição no .env.example do framework: %s)\n", rel(root, filepath.Join(backup, ".env.example.framework")))
 	}
+	return nil
+}
 
-	if have("go") {
-		if err := run(root, "go", "build", "-o", os.DevNull, "."); err != nil {
-			fmt.Fprintln(os.Stderr, "\n✗ o projeto não compila com a versão nova — ajuste o código ou desfaça com: krx rollback")
+func printFiles(label string, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	sort.Strings(files)
+	fmt.Printf("  core/ %s (%d):\n", label, len(files))
+	for i, f := range files {
+		if i == 40 {
+			fmt.Printf("    ... e mais %d\n", len(files)-40)
+			break
+		}
+		fmt.Println("    " + f)
+	}
+}
+
+// buildProject compila a aplicação (o main e tudo o que ele importa).
+func buildProject(root string) error {
+	return run(root, "go", "build", "-o", os.DevNull, ".")
+}
+
+func hasAppTests(root string) bool {
+	found := false
+	_ = filepath.WalkDir(filepath.Join(root, "apps"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return filepath.SkipDir
+		}
+		if d.IsDir() && (d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".")) {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), "_test.go") {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+// testApps roda os testes do código do projeto (apps/), não os do framework.
+func testApps(root string) error {
+	return run(root, "go", "test", "./apps/...")
+}
+
+// arquivos de fora de core/ que o update pode mudar, e por isso vão no backup
+func backupRootFiles() []string {
+	return append([]string{"go.mod", "go.sum", markerFile}, frameworkRootFiles...)
+}
+
+// makeBackup copia core/ e os arquivos da raiz para dir. created recebe os
+// arquivos da raiz que ainda não existem (o rollback os apaga).
+func makeBackup(root, dir string) ([]string, error) {
+	if err := copyTree(filepath.Join(root, "core"), filepath.Join(dir, "core"), func(rel string, _ bool) bool { return rel == "air/tmp" }); err != nil {
+		return nil, err
+	}
+	var created []string
+	for _, f := range append(backupRootFiles(), "main.go") {
+		if fileExists(filepath.Join(root, f)) {
+			if err := copyFile(filepath.Join(root, f), filepath.Join(dir, f), 0o644); err != nil {
+				return nil, err
+			}
+		} else if f != "main.go" {
+			created = append(created, f)
+		}
+	}
+	return created, writeCreated(dir, created)
+}
+
+const createdFile = ".krx-created"
+
+func writeCreated(dir string, created []string) error {
+	return os.WriteFile(filepath.Join(dir, createdFile), []byte(strings.Join(created, "\n")), 0o644)
+}
+
+func readCreated(dir string) []string {
+	var out []string
+	for _, l := range strings.Split(string(readOr(filepath.Join(dir, createdFile))), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// applyUpdate troca core/ e os arquivos do framework na raiz.
+func applyUpdate(root, srcDir string, created *[]string) error {
+	core := filepath.Join(root, "core")
+	installed, _ := os.ReadFile(filepath.Join(core, filepath.FromSlash(installedRel)))
+	oldAir, _ := os.ReadFile(filepath.Join(core, filepath.FromSlash(airRel)))
+
+	if err := os.RemoveAll(core); err != nil {
+		return err
+	}
+	if err := copyTree(filepath.Join(srcDir, "core"), core, func(rel string, _ bool) bool { return rel == "air/tmp" }); err != nil {
+		return err
+	}
+	if installed != nil {
+		if err := os.WriteFile(filepath.Join(core, filepath.FromSlash(installedRel)), installed, 0o600); err != nil {
 			return err
 		}
-		fmt.Println("✓ o projeto compila com a versão nova")
+	}
+	if oldAir != nil {
+		p := filepath.Join(core, filepath.FromSlash(airRel))
+		if err := os.WriteFile(p, mergeAirExcludes(readOr(p), oldAir), 0o644); err != nil {
+			return err
+		}
+	}
+	for _, f := range frameworkRootFiles {
+		if p := filepath.Join(srcDir, f); fileExists(p) && updatesRootFile(root, f) {
+			if err := copyFile(p, filepath.Join(root, f), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// restoreBackup volta core/ e os arquivos da raiz ao que estava no backup,
+// e apaga os arquivos que o update criou.
+func restoreBackup(root, dir string, created []string) error {
+	if !fileExists(filepath.Join(dir, "core")) {
+		return errorf("backup incompleto: %s", rel(root, dir))
+	}
+	if err := os.RemoveAll(filepath.Join(root, "core")); err != nil {
+		return err
+	}
+	if err := copyTree(filepath.Join(dir, "core"), filepath.Join(root, "core"), nil); err != nil {
+		return err
+	}
+	for _, f := range backupRootFiles() {
+		if p := filepath.Join(dir, f); fileExists(p) {
+			if err := copyFile(p, filepath.Join(root, f), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	for _, f := range created {
+		_ = os.Remove(filepath.Join(root, f))
 	}
 	return nil
 }
@@ -172,40 +370,27 @@ func cmdRollback(args []string) error {
 	}
 	dir := filepath.Join(root, ".krx", "backup")
 	ents, err := os.ReadDir(dir)
-	if err != nil || len(ents) == 0 {
+	if err != nil {
 		return errorf("nenhum backup em %s", rel(root, dir))
 	}
-	names := make([]string, 0, len(ents))
+	var names []string
 	for _, e := range ents {
 		if e.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
+	if len(names) == 0 {
+		return errorf("nenhum backup em %s", rel(root, dir))
+	}
 	sort.Strings(names)
 	latest := filepath.Join(dir, names[len(names)-1])
-	if !fileExists(filepath.Join(latest, "core")) {
-		return errorf("backup incompleto: %s", rel(root, latest))
-	}
-	if err := os.RemoveAll(filepath.Join(root, "core")); err != nil {
+	if err := restoreBackup(root, latest, readCreated(latest)); err != nil {
 		return err
-	}
-	if err := copyTree(filepath.Join(latest, "core"), filepath.Join(root, "core"), nil); err != nil {
-		return err
-	}
-	for _, f := range append([]string{"go.mod", "go.sum", markerFile}, frameworkRootFiles...) {
-		if p := filepath.Join(latest, f); fileExists(p) {
-			_ = copyFile(p, filepath.Join(root, f), 0o644)
-		}
-	}
-	m, ok := readMarker(root)
-	if !ok { // backup antigo, sem o marcador
-		m.Framework, m.Ref, m.Updated = frameworkVersion(root), "rollback "+names[len(names)-1], now()
-		_ = writeMarker(root, m)
 	}
 	if err := os.RemoveAll(latest); err != nil {
 		return err
 	}
-	fmt.Printf("✓ restaurado o backup %s (framework %s)\n", names[len(names)-1], m.Framework)
+	fmt.Printf("✓ restaurado o backup %s (framework %s)\n", names[len(names)-1], orDash(frameworkVersion(root)))
 	return nil
 }
 
@@ -310,20 +495,16 @@ func readGoMod(dir, file string) (*goMod, error) {
 	return &m, json.Unmarshal([]byte(out), &m)
 }
 
-// mergeGoMod sobe no go.mod do projeto o que a versão nova do framework
-// exige (diretiva go e dependências) — nunca rebaixa nem remove nada — e
-// roda go mod tidy.
-func mergeGoMod(root, newGoMod string) error {
-	if !have("go") {
-		return errorf("Go não instalado; atualize as dependências à mão")
-	}
+// goModEdits calcula o que o go.mod do projeto precisa para a versão nova
+// do framework (diretiva go e dependências) — nunca rebaixa nem remove.
+func goModEdits(root, newGoMod string) ([]string, error) {
 	next, err := readGoMod(root, newGoMod)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cur, err := readGoMod(root, filepath.Join(root, "go.mod"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var edits []string
 	if compareGoVersion(next.Go, cur.Go) > 0 {
@@ -337,6 +518,15 @@ func mergeGoMod(root, newGoMod string) error {
 		if v, ok := curVer[r.Path]; !ok || compareSemver(r.Version, v) > 0 {
 			edits = append(edits, "-require="+r.Path+"@"+r.Version)
 		}
+	}
+	return edits, nil
+}
+
+// mergeGoMod aplica goModEdits e roda go mod tidy.
+func mergeGoMod(root, newGoMod string) error {
+	edits, err := goModEdits(root, newGoMod)
+	if err != nil {
+		return err
 	}
 	if len(edits) > 0 {
 		if err := run(root, "go", append([]string{"mod", "edit"}, edits...)...); err != nil {

@@ -17,7 +17,7 @@ import (
 const markerFile = ".kyrux"
 
 type marker struct {
-	Framework string `json:"framework"`           // versão em core/settings ("0.7.52 (Beta)")
+	Framework string `json:"framework"`           // versão em core/settings ("0.9.5 (Beta)")
 	Ref       string `json:"ref"`                 // tag ou branch baixada
 	Commit    string `json:"commit,omitempty"`    // SHA
 	Installed string `json:"installed,omitempty"` // primeira instalação

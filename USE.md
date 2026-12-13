@@ -4922,30 +4922,41 @@ krx help                      # comandos do krx e do projeto
 ### Atualizar o framework
 
 ```bash
+krx update --dry-run          # mostra o que mudaria, sem tocar em nada
 krx update                    # para a versão mais nova
 krx update --version v1.3.0
 krx rollback                  # desfaz o último update
+
+go run main.go update         # o mesmo, sem o krx instalado
 ```
 
-O `update`:
+O `update` traz a `core/` do repositório do framework no GitHub **sem
+deixar a aplicação quebrada**:
 
-- recusa rodar com mudanças não commitadas (`--force` ignora);
-- guarda um backup de `core/`, `go.mod`, `go.sum` e `.kyrux` em
-  `.krx/backup/<data>/`;
-- troca `core/` pela versão nova, mantendo `core/apps/installed.go` e as
-  entradas `apps/...` do `exclude_dir` do Air, que são do projeto;
-- atualiza `LICENSE`, `NOTICE` e o `USE.md` (se o projeto tiver um); o
-  `.env.example` é do projeto e não é trocado;
-- sobe no `go.mod` a versão do Go e as dependências que o framework novo
-  exige (nunca rebaixa) e roda `go mod tidy`;
-- avisa as variáveis que o framework passou a usar desde a última versão e
-  que o projeto ainda não define (o `.env.example` do framework, com a
-  explicação de cada uma, fica no backup), e se o `main.go` do framework
-  mudou (a versão nova também fica no backup, para comparar);
-- compila o projeto e, se falhar, diz para rodar `krx rollback`.
+1. recusa rodar com mudanças não commitadas (`--force` ignora);
+2. **antes**, compila o projeto e roda os testes dos seus apps
+   (`go test ./apps/...`) — se o projeto já não compila, para aqui;
+3. guarda um backup de `core/`, `go.mod`, `go.sum`, `.kyrux`, `LICENSE`,
+   `NOTICE` e `USE.md` em `.krx/backup/<data>/`;
+4. troca `core/` pela versão nova, mantendo `core/apps/installed.go` e as
+   entradas `apps/...` do `exclude_dir` do Air, que são do projeto;
+   atualiza `LICENSE`, `NOTICE` e o `USE.md` (se o projeto tiver um);
+5. sobe no `go.mod` a versão do Go e as dependências que o framework novo
+   exige (nunca rebaixa) e roda `go mod tidy`;
+6. **depois**, compila e roda os testes dos apps de novo. Se algo falhar,
+   **desfaz sozinho** e a aplicação fica exatamente como estava (`--keep`
+   mantém a versão nova, para corrigir à mão).
 
-`apps/`, `.env`, `.env.example`, `database/`, `medias/` e `statics/`
-nunca são tocados.
+No fim, avisa as variáveis que o framework passou a usar e que o projeto
+ainda não define (o `.env.example` do framework, com a explicação de cada
+uma, fica no backup), e se o `main.go` do framework mudou.
+
+`apps/`, `main.go`, `.env`, `.env.example`, `database/`, `medias/` e
+`statics/` nunca são tocados. Quanto mais testes os seus apps tiverem,
+mais o update consegue garantir — sem testes, ele garante que compila.
+
+`go run main.go update` usa o `krx` instalado ou, sem ele, roda o `krx`
+direto do GitHub (`go run …/cmd/krx@latest`), sem instalar nada.
 
 Funciona também em projetos criados sem o krx (clonando o repositório):
 basta o `go.mod` com `module kyrux` e a pasta `core/`. O primeiro update

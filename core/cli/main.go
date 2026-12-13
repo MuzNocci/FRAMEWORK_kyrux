@@ -113,6 +113,11 @@ func Run(args []string) {
 			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
 			os.Exit(1)
 		}
+	case "update", "rollback":
+		if err := runKrx(command, args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+			os.Exit(1)
+		}
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -154,6 +159,8 @@ func printUsage() {
 	fmt.Println("  queue:forget <id>             apaga uma tarefa falha")
 	fmt.Println("  queue:flush                   apaga todas as tarefas falhas")
 	fmt.Println("  benchmark                     roda todos os testes de performance e salva o resultado em benchmark/")
+	fmt.Println("  update [--dry-run]            atualiza core/ pelo GitHub sem quebrar a aplicação (desfaz se falhar)")
+	fmt.Println("  rollback                      desfaz o último update")
 	printCustomCommands()
 }
 

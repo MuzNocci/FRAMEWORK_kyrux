@@ -196,3 +196,54 @@ func TestFindRoot(t *testing.T) {
 		t.Error("module outro não é projeto Kyrux")
 	}
 }
+
+// TestBackupAplicaERestaura: o update troca core/ preservando installed.go e
+// o rollback volta tudo, inclusive apagando o que o update criou.
+func TestBackupAplicaERestaura(t *testing.T) {
+	root, src := t.TempDir(), t.TempDir()
+	write := func(base, rel, body string) {
+		p := filepath.Join(base, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte(body), 0o644)
+	}
+	write(root, "core/x.go", "velho")
+	write(root, "core/so_velho.go", "v")
+	write(root, "core/apps/installed.go", "do projeto")
+	write(root, "LICENSE", "lic velha")
+	write(root, "go.mod", "module kyrux\n")
+	write(src, "core/x.go", "novo")
+	write(src, "core/apps/installed.go", "do framework")
+	write(src, "LICENSE", "lic nova")
+	write(src, "NOTICE", "notice")
+	write(src, "USE.md", "docs")
+
+	backup := filepath.Join(root, ".krx", "backup", "1")
+	created, err := makeBackup(root, backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyUpdate(root, src, &created); err != nil {
+		t.Fatal(err)
+	}
+	if string(readOr(filepath.Join(root, "core/x.go"))) != "novo" || fileExists(filepath.Join(root, "core/so_velho.go")) {
+		t.Fatal("core/ devia ser a versão nova")
+	}
+	if string(readOr(filepath.Join(root, "core/apps/installed.go"))) != "do projeto" {
+		t.Fatal("installed.go do projeto devia ser mantido")
+	}
+	if !fileExists(filepath.Join(root, "NOTICE")) || fileExists(filepath.Join(root, "USE.md")) {
+		t.Fatal("NOTICE entra; USE.md só se o projeto já tiver")
+	}
+	_ = writeMarker(root, marker{Framework: "novo"})
+
+	if err := restoreBackup(root, backup, readCreated(backup)); err != nil {
+		t.Fatal(err)
+	}
+	if string(readOr(filepath.Join(root, "core/x.go"))) != "velho" || !fileExists(filepath.Join(root, "core/so_velho.go")) ||
+		string(readOr(filepath.Join(root, "LICENSE"))) != "lic velha" {
+		t.Fatal("rollback devia voltar core/ e LICENSE")
+	}
+	if fileExists(filepath.Join(root, "NOTICE")) || fileExists(filepath.Join(root, markerFile)) {
+		t.Fatal("arquivos criados pelo update (NOTICE, .kyrux) deviam sumir no rollback")
+	}
+}

@@ -15,7 +15,8 @@ curl -fsSL https://framework.kyrux.com.br/install.sh | sh   # instala o krx (req
 krx new meu-projeto                                         # ou --react / --vue
 cd meu-projeto && krx dev
 ```
-`krx update` atualiza o `core/` de um projeto sem mexer nos apps (com backup e `krx rollback`);
+`krx update` (ou `go run main.go update`) atualiza o `core/` pelo GitHub sem quebrar a aplicação: compila e testa
+os apps antes e depois e, se algo falhar, desfaz sozinho (`--dry-run` mostra o que mudaria);
 `krx migrate`, `krx startapp blog` etc. são atalhos para `go run main.go <comando>`.
 O código do krx fica em `cmd/krx` (módulo próprio, sem dependências).
 

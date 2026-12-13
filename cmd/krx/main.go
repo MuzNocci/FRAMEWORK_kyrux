@@ -92,9 +92,14 @@ projeto:
       --app <nome>           nome desse app (padrão: web)
       --version <tag>        versão do framework (padrão: a mais nova)
       --no-git --no-npm --no-air --force
-  update            atualiza core/ para a versão mais nova (apps/ não muda;
-                    faz backup e confere se o projeto compila)
-      --version <tag> --force
+  update            atualiza core/ para a versão mais nova sem quebrar a
+                    aplicação: compila e testa os apps antes e depois; se
+                    algo falhar, desfaz sozinho (apps/ nunca muda)
+      --dry-run              só mostra o que mudaria
+      --version <tag>        versão específica
+      --no-test              não roda os testes dos apps
+      --keep                 não desfaz se falhar (para corrigir à mão)
+      --force                ignora mudanças não commitadas
   rollback          desfaz o último update
   dev               sobe o servidor (com Air e hot reload em development)
   version           versões do krx e do framework do projeto
